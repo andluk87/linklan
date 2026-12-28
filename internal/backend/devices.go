@@ -35,11 +35,25 @@ func (s *Server) registerDevice(w http.ResponseWriter, r *http.Request) error {
 	}
 	d := model.Device{ID: auth.UUID(), UserID: who(r).User.ID, Name: b.Name, PublicKey: b.PublicKey}
 	var count int
-	s.db.QueryRow(r.Context(), `SELECT count(*) FROM devices WHERE user_id=$1`, d.UserID).Scan(&count)
+	// Re-registering the same key is also how a signed-in client renames a PC.
+	if e = s.db.QueryRow(r.Context(), `SELECT count(*) FROM devices WHERE user_id=$1 AND public_key<>$2`, d.UserID, d.PublicKey).Scan(&count); e != nil {
+		return e
+	}
 	if count >= 32 {
 		return conflict("Лимит: 32 устройства на аккаунт")
 	}
-	e = s.db.QueryRow(r.Context(), `INSERT INTO devices(id,user_id,name,public_key,version) VALUES($1,$2,$3,$4,$5) ON CONFLICT(public_key) DO UPDATE SET name=excluded.name,version=excluded.version WHERE devices.user_id=excluded.user_id AND NOT devices.blocked RETURNING id::text,user_id::text,name,public_key,blocked`, d.ID, d.UserID, d.Name, d.PublicKey, b.Version).Scan(&d.ID, &d.UserID, &d.Name, &d.PublicKey, &d.Blocked)
+	e = s.db.QueryRow(r.Context(), `
+		WITH registered AS (
+			INSERT INTO devices(id,user_id,name,public_key,version) VALUES($1,$2,$3,$4,$5)
+			ON CONFLICT(public_key) DO UPDATE SET name=excluded.name,version=excluded.version
+			WHERE devices.user_id=excluded.user_id AND NOT devices.blocked
+			RETURNING id,user_id,name,public_key,blocked
+		), renamed AS (
+			UPDATE users u SET name=d.name FROM registered d
+			WHERE u.id=d.user_id AND u.device_only AND d.id<>$1
+		)
+		SELECT id::text,user_id::text,name,public_key,blocked FROM registered`,
+		d.ID, d.UserID, d.Name, d.PublicKey, b.Version).Scan(&d.ID, &d.UserID, &d.Name, &d.PublicKey, &d.Blocked)
 	if e != nil {
 		return forbidden()
 	}
@@ -158,9 +172,11 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) error {
 		return apiError{409, "Сеанс VPN заменён"}
 	}
 	var ok bool
-	s.db.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM network_members m JOIN networks n ON n.id=m.network_id WHERE m.network_id=$1 AND m.device_id=$2 AND m.status='approved' AND NOT n.blocked)`, a.NetworkID, id).Scan(&ok)
+	if e = s.db.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM network_members m JOIN networks n ON n.id=m.network_id WHERE m.network_id=$1 AND m.device_id=$2 AND m.status='approved' AND NOT n.blocked)`, a.NetworkID, id).Scan(&ok); e != nil {
+		return e
+	}
 	if !ok {
-		s.revokeDevice(r.Context(), id)
+		s.revokeSessionIfCurrent(r.Context(), id, a.NetworkID, raw)
 		return forbidden()
 	}
 	result, e := s.redis.Eval(r.Context(), `if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('EXPIRE',KEYS[1],180) end;return 0`, []string{"auth:" + id}, string(raw)).Int()
@@ -186,8 +202,7 @@ func (s *Server) disconnect(w http.ResponseWriter, r *http.Request) error {
 	raw, _ := s.redis.Get(r.Context(), "auth:"+id).Bytes()
 	var a model.RelayAuth
 	if json.Unmarshal(raw, &a) == nil && a.Generation == b.Generation {
-		s.redis.Eval(r.Context(), `if redis.call('GET',KEYS[1])==ARGV[1] then redis.call('DEL',KEYS[1],KEYS[2]);return 1 end;return 0`, []string{"auth:" + id, "endpoint:" + id}, string(raw))
-		s.event(r.Context(), a.NetworkID, "", "peer_offline")
+		s.revokeSessionIfCurrent(r.Context(), id, a.NetworkID, raw)
 	}
 	output(w, 200, map[string]bool{"ok": true})
 	return nil

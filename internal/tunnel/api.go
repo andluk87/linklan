@@ -386,7 +386,12 @@ func (a *API) RegisterDevice(ctx context.Context, name string) (model.Device, er
 	if e != nil {
 		return d, e
 	}
-	e = a.putProfile(func(p *Profile) { p.DeviceID = d.ID })
+	if d.ID == "" || d.PublicKey != pub || (p.DeviceID != "" && d.ID != p.DeviceID) {
+		return model.Device{}, fmt.Errorf("Сервер вернул некорректные данные устройства")
+	}
+	if d.ID != p.DeviceID {
+		e = a.putProfile(func(p *Profile) { p.DeviceID = d.ID })
+	}
 	return d, e
 }
 func (a *API) Logout(ctx context.Context) error {

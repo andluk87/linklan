@@ -121,7 +121,68 @@ public static class Dialogs
         vm.CultureChanged += Culture; d.Window.Closed += (_, _) => vm.CultureChanged -= Culture;
         return d.Window;
     }
-    public static void Network(MainShell shell, bool create) { var vm = shell.VM; var d = new Dialog(shell, vm.L[create ? "Создать сеть" : "Присоединиться к сети…"]); var name = Dialog.Field(d.Body, vm.L["Имя сети"]); var mode = new CheckBox { Content = vm.L[create ? "По приглашению" : "Использовать код приглашения"], Style = (Style)Application.Current.FindResource("Switch") }; d.Body.Children.Add(mode); var pass = Dialog.Password(d.Body, vm.L["Пароль"]); PasswordBox? confirmation = create ? Dialog.Password(d.Body, vm.L["Подтверждение пароля"]) : null; TextBox? invite = !create ? Dialog.Field(d.Body, vm.L["Код приглашения"]) : null; if (invite != null) invite.IsEnabled = false; mode.Click += (_, _) => { pass.IsEnabled = mode.IsChecked != true; if (confirmation != null) confirmation.IsEnabled = pass.IsEnabled; if (invite != null) { invite.IsEnabled = mode.IsChecked == true; name.IsEnabled = !invite.IsEnabled; } }; d.Body.Children.Add(d.Error); d.Button(vm.L["Отмена"], () => d.Window.Close()); Button? submit = null; submit = d.Button(vm.L[create ? "Создать" : "Присоединиться"], async () => { submit!.IsEnabled = false; try { await shell.Engine.Call(create ? "create" : "join", new { name = name.Text.Trim(), password = pass.Password, confirm = confirmation?.Password ?? pass.Password, mode = mode.IsChecked == true ? "invite" : "password", invite = mode.IsChecked == true ? invite?.Text.Trim() : "" }); pass.Clear(); confirmation?.Clear(); await shell.Refresh(); d.Window.Close(); } catch (Exception e) { d.Error.Text = e.Message; } finally { submit.IsEnabled = true; } }, true); submit.IsDefault = true; d.Window.ShowDialog(); }
+    public static void Network(MainShell shell, bool create)
+    {
+        var vm = shell.VM;
+        var d = new Dialog(shell, vm.L[create ? "Создать сеть" : "Присоединиться к сети…"]);
+        var name = Dialog.Field(d.Body, vm.L["Имя сети"]);
+        var mode = new CheckBox
+        {
+            Content = vm.L[create ? "По приглашению" : "Использовать код приглашения"],
+            Style = (Style)Application.Current.FindResource("Switch")
+        };
+        d.Body.Children.Add(mode);
+        var pass = Dialog.Password(d.Body, vm.L["Пароль"]);
+        var confirmation = create ? Dialog.Password(d.Body, vm.L["Подтверждение пароля"]) : null;
+        var invite = !create ? Dialog.Field(d.Body, vm.L["Код приглашения"]) : null;
+        if (invite != null) invite.IsEnabled = false;
+        mode.Click += (_, _) =>
+        {
+            pass.IsEnabled = mode.IsChecked != true;
+            if (confirmation != null) confirmation.IsEnabled = pass.IsEnabled;
+            if (invite != null)
+            {
+                invite.IsEnabled = mode.IsChecked == true;
+                name.IsEnabled = !invite.IsEnabled;
+            }
+            d.Error.Text = "";
+        };
+        d.Body.Children.Add(d.Error);
+        d.Button(vm.L["Отмена"], d.Window.Close);
+        Button? submit = null;
+        submit = d.Button(vm.L[create ? "Создать" : "Присоединиться"], async () =>
+        {
+            bool byCode = mode.IsChecked == true;
+            if (byCode && invite != null && string.IsNullOrWhiteSpace(invite.Text))
+            {
+                d.Error.Text = vm.L["Введите код приглашения"];
+                invite.Focus();
+                return;
+            }
+            // Never read a password from a disabled input or send an unused credential.
+            object request = byCode
+                ? create ? new { name = name.Text.Trim(), mode = "invite" }
+                         : new { mode = "invite", invite = invite!.Text.Trim() }
+                : new { name = name.Text.Trim(), mode = "password", password = pass.Password, confirm = confirmation?.Password };
+            submit!.IsEnabled = false;
+            try
+            {
+                var result = await shell.Engine.Call(create ? "create" : "join", request);
+                pass.Clear();
+                confirmation?.Clear();
+                await shell.Refresh();
+                if (!d.Window.IsVisible) return;
+                d.Window.Close();
+                if (!create && result.ValueKind == JsonValueKind.String &&
+                    vm.Networks.FirstOrDefault(n => n.Id == result.GetString()) is { Network.Status: "pending" } pending)
+                    Dialog.Message(shell, pending.Name, vm.L["Заявка отправлена владельцу сети"]);
+            }
+            catch (Exception e) { d.Error.Text = vm.L[e.Message]; }
+            finally { submit.IsEnabled = true; }
+        }, true);
+        submit.IsDefault = true;
+        d.Window.ShowDialog();
+    }
     public static void Properties(MainShell shell, NodeVM node) => PropertiesWindow(shell, node).ShowDialog();
     public static Window PropertiesWindow(MainShell shell, NodeVM node)
     {
@@ -131,7 +192,7 @@ public static class Dialogs
         void Row(Grid rows, string label, string value) { int i = rows.RowDefinitions.Count; rows.RowDefinitions.Add(new() { Height = GridLength.Auto }); var key = new TextBlock { Text = l[label] + ":", FontSize = 12, TextWrapping=TextWrapping.Wrap, Margin = new Thickness(0, 3, 6, 3) }; Grid.SetRow(key, i); rows.Children.Add(key); var text = new TextBox { Text = string.IsNullOrEmpty(value) ? "—" : value, IsReadOnly = true, IsReadOnlyCaretVisible = false, MinHeight = 0, FontSize = 12, Padding = new Thickness(0, 3, 0, 3), BorderThickness = new Thickness(0), Background = Brushes.Transparent }; Grid.SetRow(text, i); Grid.SetColumn(text, 1); rows.Children.Add(text); }
         var device = Section("Свойства"); Row(device, "Имя компьютера", node.Name); Row(device, "ID устройства", node.Id); Row(device, "IP-адрес", node.Ip); Row(device, "Отпечаток ключа", node.Peer?.Fingerprint ?? "");
         var network = Section("Состояние сети"); Row(network, "Имя сети", node.Network.Name); Row(network, "Роль", l[node.Network.OwnerId == node.Peer?.UserId ? "Администратор" : "Участник"]);
-        var connection = Section("Статус подключения"); Row(connection, "Статус", l[node.Online ? "В сети" : "Не в сети"]); Row(connection, "Тип соединения", node.Peer?.Route ?? ""); Row(connection, "Задержка", node.Peer is { Measured: true, Reachable: true, RttMs: long ms } ? (ms < 1 ? "<1" : ms.ToString()) + " ms" : "—");
+        var connection = Section("Статус подключения"); Row(connection, "Статус", node.Peer?.Status == "pending" ? l["Ожидает принятия"] : l[node.Online ? "В сети" : "Не в сети"]); Row(connection, "Тип соединения", node.Peer?.Route ?? ""); Row(connection, "Задержка", node.Peer is { Measured: true, Reachable: true, RttMs: long ms } ? (ms < 1 ? "<1" : ms.ToString()) + " ms" : "—");
         d.Button(l["Закрыть"], () => d.Window.Close(), true); return d.Window;
     }
 }

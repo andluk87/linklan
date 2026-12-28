@@ -86,6 +86,39 @@ func TestExistingAccountDeviceUsesKeyWithoutLosingOwner(t *testing.T) {
 	}
 }
 
+func TestRenameExistingDeviceAtAccountLimit(t *testing.T) {
+	s, h := integrationServer(t)
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	access := keyAccess(t, h, key, "Original")
+	ctx := context.Background()
+	if _, err := s.db.Exec(ctx, `
+		INSERT INTO devices(id,user_id,name,public_key)
+		SELECT gen_random_uuid(), $1, 'Other', 'other-' || i FROM generate_series(1,31) AS i`, access.User.ID); err != nil {
+		t.Fatal(err)
+	}
+	register := func(pub ed25519.PublicKey, key ed25519.PrivateKey, want int) model.Device {
+		t.Helper()
+		public := base64.RawStdEncoding.EncodeToString(pub)
+		sig := base64.RawStdEncoding.EncodeToString(ed25519.Sign(key, []byte("LinkLAN registration|Renamed|"+public)))
+		var d model.Device
+		body := map[string]string{"name": "Renamed", "public_key": public, "signature": sig, "version": model.Version}
+		if code := request(t, h, "POST", "/devices/register", access.Access, body, &d); code != want {
+			t.Fatalf("register: got %d, want %d", code, want)
+		}
+		return d
+	}
+	d := register(pub, key, 200)
+	if d.ID != access.Device.ID || d.Name != "Renamed" {
+		t.Fatal("rename changed identity or did not update device name")
+	}
+	var userName string
+	if err := s.db.QueryRow(ctx, `SELECT name FROM users WHERE id=$1`, access.User.ID).Scan(&userName); err != nil || userName != d.Name {
+		t.Fatal("device-only user name out of sync", err)
+	}
+	otherPub, otherKey, _ := ed25519.GenerateKey(rand.Reader)
+	register(otherPub, otherKey, 409)
+}
+
 // A new isolated schema is created and dropped. No existing table is mutated.
 func integrationServer(t *testing.T) (*Server, *httptest.Server) {
 	t.Helper()

@@ -38,16 +38,19 @@ func (s *Server) adminManage(w http.ResponseWriter, r *http.Request) error {
 		return e
 	}
 	ctx := r.Context()
-	var devices []string
-	q := "SELECT id::text FROM devices WHERE id=$1"
+	// Account deletion also cascades to its networks. Guests should lose
+	// sessions only in those networks, unlike the account's own devices.
+	type revokeTarget struct{ device, network string }
+	var targets []revokeTarget
+	q := "SELECT id::text,'' FROM devices WHERE id=$1"
 	switch b.Kind {
 	case "user":
-		q = "SELECT id::text FROM devices WHERE user_id=$1"
+		q = "SELECT id::text,'' FROM devices WHERE user_id=$1"
 		if b.Action == "delete" {
-			q += " UNION SELECT m.device_id::text FROM network_members m JOIN networks n ON n.id=m.network_id WHERE n.owner_id=$1"
+			q += " UNION ALL SELECT m.device_id::text,m.network_id::text FROM network_members m JOIN networks n ON n.id=m.network_id WHERE n.owner_id=$1"
 		}
 	case "network":
-		q = "SELECT device_id::text FROM network_members WHERE network_id=$1"
+		q = "SELECT device_id::text,network_id::text FROM network_members WHERE network_id=$1"
 	case "device":
 	default:
 		return bad("Неизвестный объект")
@@ -57,12 +60,12 @@ func (s *Server) adminManage(w http.ResponseWriter, r *http.Request) error {
 		return e
 	}
 	for rows.Next() {
-		var id string
-		if e = rows.Scan(&id); e != nil {
+		var target revokeTarget
+		if e = rows.Scan(&target.device, &target.network); e != nil {
 			rows.Close()
 			return e
 		}
-		devices = append(devices, id)
+		targets = append(targets, target)
 	}
 	e = rows.Err()
 	rows.Close()
@@ -176,8 +179,12 @@ func (s *Server) adminManage(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	if b.Action == "disconnect" || b.Action == "delete" || b.Action == "password" {
-		for _, id := range devices {
-			s.revokeDevice(ctx, id)
+		for _, target := range targets {
+			if target.network != "" {
+				s.revokeNetworkSession(ctx, target.network, target.device)
+			} else {
+				s.revokeDevice(ctx, target.device)
+			}
 		}
 	}
 	s.audit(ctx, "", "admin_"+b.Action+"_"+b.Kind, b.ID)
@@ -258,7 +265,9 @@ func (s *Server) adminMember(w http.ResponseWriter, r *http.Request) error {
 	if e = tx.Commit(ctx); e != nil {
 		return e
 	}
-	s.revokeDevice(ctx, b.Device)
+	if b.Action != "approve" {
+		s.revokeNetworkSession(ctx, n.ID, b.Device)
+	}
 	s.event(ctx, b.Network, "", "network_updated")
 	s.audit(ctx, "", "admin_member_"+b.Action, b.Device)
 	output(w, 200, map[string]bool{"ok": true})

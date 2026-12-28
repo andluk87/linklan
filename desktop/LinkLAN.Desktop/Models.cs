@@ -18,7 +18,23 @@ public class Preferences
     public Dictionary<string, bool>? Expanded { get; set; }
 }
 public class PeerInfo { public string Id { get; set; } = ""; public string UserId { get; set; } = ""; public string Name { get; set; } = ""; public string Ip { get; set; } = ""; public bool Online { get; set; } public string Status { get; set; } = ""; public string Route { get; set; } = ""; public bool Measured { get; set; } public bool Reachable { get; set; } public long? RttMs { get; set; } public string Fingerprint { get; set; } = ""; }
-public class NetworkInfo { public string Id { get; set; } = ""; public string Name { get; set; } = ""; public string OwnerId { get; set; } = ""; public string Description { get; set; } = ""; public string Subnet { get; set; } = ""; public string Ip { get; set; } = ""; public string Mode { get; set; } = ""; public string Status { get; set; } = ""; public bool Blocked { get; set; } public int MaxMembers { get; set; } public List<PeerInfo> Peers { get; set; } = []; }
+public class NetworkInfo
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string OwnerId { get; set; } = "";
+    public string Description { get; set; } = "";
+    public string Subnet { get; set; } = "";
+    public string Ip { get; set; } = "";
+    public string Mode { get; set; } = "";
+    public string Status { get; set; } = "";
+    public bool Blocked { get; set; }
+    public int MaxMembers { get; set; }
+    public List<PeerInfo> Peers { get; set; } = [];
+    public bool CanConnect => !Blocked && Status == "approved";
+    public string AccessLabel(Locale l) => CanConnect ? "" :
+        l[Blocked || Status == "blocked" ? "Доступ заблокирован" : Status == "pending" ? "Ожидает принятия" : "Сеть недоступна"];
+}
 public class PublicState { public string Version { get; set; } = ""; public ulong Revision { get; set; } public Preferences Settings { get; set; } = new(); public bool ApiReady { get; set; } public bool Busy { get; set; } public bool Connected { get; set; } public bool Wanted { get; set; } public bool Reconnecting { get; set; } public string Error { get; set; } = ""; public string Message { get; set; } = ""; public string ActiveNetworkId { get; set; } = ""; public string UserId { get; set; } = ""; public string DeviceId { get; set; } = ""; public string OwnIp { get; set; } = ""; public List<NetworkInfo> Networks { get; set; } = []; }
 public class Observable : INotifyPropertyChanged
 {
@@ -53,13 +69,25 @@ public sealed class NodeVM : Observable
     public bool Expanded { get => expanded; set { if (Set(ref expanded, value)) Owner.ExpandedChanged(NetworkId, value); } }
     public bool Selected { get => selected; set => Set(ref selected, value); }
     public string Name => IsNetwork ? Network.Name : Peer?.Name ?? "";
+    public string AccessLabel => IsNetwork ? Network.AccessLabel(Owner.L) : Peer?.Status == "pending" ? Owner.L["Заявка"] : "";
     public string Ip => Peer?.Ip ?? "";
     public bool Online => Peer?.Online ?? false;
     public string OfflineMark => Online ? "" : "×";
     public int Signal => Peer is { Online: true, Measured: true, Reachable: true, RttMs: long ms } ? ms <= 50 ? 4 : ms <= 100 ? 3 : ms <= 200 ? 2 : 1 : 0;
-    public string Tip => IsNetwork ? Network.Description : Name + " · " + (Online ? Peer?.Measured == true ? Peer.Reachable ? ((Peer.RttMs ?? 0) < 1 ? "<1" : Peer.RttMs.ToString()) + " ms" : Owner.L["Нет ответа ICMP; соединение не подтверждено"] : Owner.L["В сети; проверка ICMP ещё не выполнена"] : Owner.L["Компьютер не в сети"]);
+    public string Tip => AccessLabel != "" ? Name + " · " + AccessLabel :
+        IsNetwork ? Network.Description : Name + " · " + (Online ? Peer?.Measured == true ? Peer.Reachable ? ((Peer.RttMs ?? 0) < 1 ? "<1" : Peer.RttMs.ToString()) + " ms" : Owner.L["Нет ответа ICMP; соединение не подтверждено"] : Owner.L["В сети; проверка ICMP ещё не выполнена"] : Owner.L["Компьютер не в сети"]);
     public NodeVM(MainVM owner, NetworkInfo network, PeerInfo? peer = null) { Owner = owner; Network = network; Peer = peer; IsNetwork = peer == null; NetworkId = network.Id; Id = peer?.Id ?? network.Id; if (IsNetwork) expanded = owner.Expanded.TryGetValue(network.Id, out var open) ? open : true; }
-    public void Update(NetworkInfo network, PeerInfo? peer = null) { var oldName = Name; var oldIp = Ip; var online = Online; var signal = Signal; var tip = Tip; Network = network; Peer = peer; if (Name != oldName) Changed(nameof(Name)); if (Ip != oldIp) Changed(nameof(Ip)); if (Online != online) { Changed(nameof(Online)); Changed(nameof(OfflineMark)); } if (Signal != signal) Changed(nameof(Signal)); if (Tip != tip) Changed(nameof(Tip)); }
+    public void Update(NetworkInfo network, PeerInfo? peer = null)
+    {
+        var oldName = Name; var oldIp = Ip; var online = Online; var signal = Signal; var tip = Tip; var access = AccessLabel;
+        Network = network; Peer = peer;
+        if (Name != oldName) Changed(nameof(Name));
+        if (Ip != oldIp) Changed(nameof(Ip));
+        if (AccessLabel != access) Changed(nameof(AccessLabel));
+        if (Online != online) { Changed(nameof(Online)); Changed(nameof(OfflineMark)); }
+        if (Signal != signal) Changed(nameof(Signal));
+        if (Tip != tip) Changed(nameof(Tip));
+    }
 }
 public sealed class MainVM : Observable
 {
@@ -78,7 +106,20 @@ public sealed class MainVM : Observable
     public bool Renaming { get => renaming; set => Set(ref renaming, value); }
     public string RenameDraft { get => renameDraft; set => Set(ref renameDraft, value); }
     public MainVM() { }
-    public void RefreshAppearance() { foreach (var root in Networks) { root.Changed(nameof(NodeVM.Tip)); foreach (var peer in root.Children) { peer.Changed(nameof(NodeVM.Signal)); peer.Changed(nameof(NodeVM.Tip)); } } }
+    public void RefreshAppearance()
+    {
+        foreach (var root in Networks)
+        {
+            root.Changed(nameof(NodeVM.Tip));
+            root.Changed(nameof(NodeVM.AccessLabel));
+            foreach (var peer in root.Children)
+            {
+                peer.Changed(nameof(NodeVM.Signal));
+                peer.Changed(nameof(NodeVM.Tip));
+                peer.Changed(nameof(NodeVM.AccessLabel));
+            }
+        }
+    }
     public void ExpandedChanged(string id, bool value) { Expanded[id] = value; ExpansionChanged?.Invoke(id, value); }
     public void Apply(PublicState state)
     {

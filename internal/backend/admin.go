@@ -172,10 +172,20 @@ func (s *Server) adminBlock(w http.ResponseWriter, r *http.Request) error {
 		}
 		for rows.Next() {
 			var id string
-			rows.Scan(&id)
-			s.revokeDevice(r.Context(), id)
+			if e = rows.Scan(&id); e != nil {
+				rows.Close()
+				return e
+			}
+			if b.Kind == "network" {
+				s.revokeNetworkSession(r.Context(), b.ID, id)
+			} else {
+				s.revokeDevice(r.Context(), id)
+			}
 		}
 		rows.Close()
+		if e = rows.Err(); e != nil {
+			return e
+		}
 	}
 	s.audit(r.Context(), who(r).User.ID, "admin_block_"+b.Kind, b.ID)
 	if b.Kind == "network" {

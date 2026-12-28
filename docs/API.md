@@ -37,8 +37,21 @@ TTL 30 days. Вращение refresh одноразовое; replay отзыв�
 | DELETE | /devices/{id}/session | generation |
 | GET | /ws | WebSocket Upgrade + Authorization header |
 
-Admin страницы вне /api: /admin, /admin.js, /admin/state (GET), /admin/block
-(POST kind=user/network/device, id, blocked). Последние два требуют admin JWT.
+Панель доступна по `/api/admin`. Через Nginx с лендингом также работает `/admin`.
+Для команд администрирования нужен заголовок `Authorization: Bearer ADMIN_TOKEN`.
+Токен задаётся через `ADMIN_TOKEN_FILE` или `ADMIN_TOKEN`. Без настройки токена
+сервер отклоняет запросы панели. JWT пользователя, включая администратора, для них не подходит.
+
+| Метод | Путь относительно /api | Назначение |
+|---|---|---|
+| GET | /admin/state | Состояние сервера и данные текущей страницы |
+| GET | /admin/members?network=UUID | Участники сети |
+| POST | /admin/block | kind, id, blocked |
+| POST | /admin/manage | kind, id, action и параметры операции |
+| POST | /admin/member | network, device, action (approve, block, remove) |
+| POST | /admin/create | kind, data |
+| POST | /admin/settings | registration_open, maintenance |
+
 Health /api/health; /api/metrics закрыт на публичном Nginx и доступен Prometheus
 на private Docker network.
 
@@ -56,9 +69,13 @@ refresh_token, user и объект device. Один ключ всегда во�
 device/user, включая устройства старых email-аккаунтов. Заблокированный
 ключ не получает новую личность. Новые устройства получают внутреннего
 пользователя device_only без возможности парольного входа. Email-методы
-сохранены для совместимости и панели администратора.
+сохранены для совместимости.
 `/networks/state` проверяет принадлежность device_id текущему пользователю;
 возвращает сети устройства и допустимый список участников для каждой.
+При `status=pending` устройство ждёт решения владельца. Подключение возможно
+только при `status=approved` и `blocked=false`. Для заблокированного участника
+`/networks/{id}/leave` возвращает 403 и сохраняет блокировку. Изменение доступа
+к одной сети сохраняет текущий VPN-сеанс устройства в другой сети.
 
 Ed25519 registration message:
 LinkLAN registration|NAME|PUBLIC_KEY
@@ -66,7 +83,7 @@ LinkLAN registration|NAME|PUBLIC_KEY
 Session message:
 LinkLAN session|CHALLENGE|DEVICE_UUID|NETWORK_UUID|EPHEMERAL_KEY|LOCAL_ENDPOINT
 
-Create возвращает 201, join approval — 202, остальные успешные mutation — 200.
+Создание сети или приглашения возвращает 201, отправка заявки на вступление — 202.
 Ошибка JSON: {"error":"описание"}. 401 — нет сессии/отзыв; 403 — нет прав;
 409 — конфликт/заменённый tunnel session; 429 — rate limit.
 

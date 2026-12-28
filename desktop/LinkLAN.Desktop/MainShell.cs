@@ -25,15 +25,40 @@ public sealed class MainShell
     {
         Engine = engine; this.args = args; Preview = preview; Window = (Window)XamlReader.Parse(Resource.Text("MainWindow.xaml")); Window.DataContext = VM;
         using (var stream = Resource.Open("logo.png")) { var image = new BitmapImage(); image.BeginInit(); image.CacheOption = BitmapCacheOption.OnLoad; image.StreamSource = stream; image.EndInit(); image.Freeze(); Find<Image>("BrandImage").Source = image; Window.Icon = image; }
-        Find<Button>("CloseButton").Click += (_, _) => Hide(); Find<Button>("MinimizeButton").Click += (_, _) => Hide(); Find<Button>("PowerButton").Click += async (_, _) => await Power(); Find<Button>("StatusButton").Click += (_, _) => { if (VM.State.Error != "") Dialog.Message(this, VM.L["Ошибка подключения"], VM.State.Error); }; Find<Button>("OwnIpButton").Click += (_, _) => Copy(VM.State.OwnIp);
+        Find<Button>("CloseButton").Click += (_, _) => Window.Close(); Find<Button>("MinimizeButton").Click += (_, _) => Hide(); Find<Button>("PowerButton").Click += async (_, _) => await Power(); Find<Button>("StatusButton").Click += (_, _) => { if (VM.State.Error != "") Dialog.Message(this, VM.L["Ошибка подключения"], VM.State.Error); }; Find<Button>("OwnIpButton").Click += (_, _) => Copy(VM.State.OwnIp);
         Menu("SettingsMenu", () => OpenSettings()); Menu("ChangeNameMenu", BeginRename); Menu("FirewallMenu", async () => { if (Dialog.Confirm(this, VM.L["Исключения брандмауэра…"], VM.L["Разрешить LinkLAN в брандмауэре Windows?"])) await Run("firewall"); }); Menu("AdminMenu", Admin); Menu("ExitMenu", async () => await Quit()); Menu("CreateMenu", () => Dialogs.Network(this, true)); Menu("JoinMenu", () => Dialogs.Network(this, false));
         Menu("DocsMenu", () => Open("https://github.com/andluk87/linklan#readme")); Menu("SupportMenu", () => Open("https://github.com/andluk87/linklan/issues")); Menu("UpdatesMenu", () => Open("https://github.com/andluk87/linklan/releases/latest")); Menu("AboutMenu", () => Dialog.Message(this, VM.L["О программе LinkLAN"], "LinkLAN " + VM.State.Version + "\nC# / WPF · Go / Wintun\nhttps://github.com/andluk87/linklan")); Menu("LogMenu", () => { string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "LinkLAN", "client.log"); if (File.Exists(path)) Open(path); else Dialog.Message(this, VM.L["Просмотреть журнал"], VM.L["Журнал пока пуст."]); });
         Find<TextBlock>("ComputerNameText").MouseLeftButtonDown += (_, e) => { if (e.ClickCount == 2) { BeginRename(); e.Handled = true; } };
         Find<TextBox>("NameEditor").LostKeyboardFocus += async (_, _) => { if (VM.Renaming && !renamingBusy) await CommitRename(); };
-        Tree.SelectedItemChanged += (_, e) => VM.SelectedNode = e.NewValue as NodeVM; Tree.PreviewMouseRightButtonDown += (_, e) => { var item = Ancestor<TreeViewItem>(e.OriginalSource as DependencyObject); if (item != null) { item.IsSelected = true; VM.SelectedNode = item.DataContext as NodeVM; } }; Tree.ContextMenuOpening += (_, e) => { var node = VM.SelectedNode; if (node == null) { e.Handled = true; return; } Tree.ContextMenu = Context(node); }; Tree.ContextMenu = new ContextMenu();
-        Tree.MouseDoubleClick += (_, e) => { if (VM.SelectedNode is { IsNetwork: false } node) { Dialogs.Properties(this, node); e.Handled = true; } };
+        Tree.SelectedItemChanged += (_, e) => VM.SelectedNode = e.NewValue as NodeVM;
+        Tree.PreviewMouseRightButtonDown += (_, e) =>
+        {
+            var item = Ancestor<TreeViewItem>(e.OriginalSource as DependencyObject);
+            if (item != null) item.IsSelected = true;
+        };
+        Tree.ContextMenu = new ContextMenu();
+        Tree.ContextMenuOpening += (_, e) =>
+        {
+            var node = e.CursorLeft == -1 ? VM.SelectedNode : NodeAt(e.OriginalSource);
+            if (node == null) { e.Handled = true; return; }
+            Tree.ContextMenu = Context(node);
+        };
+        Tree.MouseDoubleClick += (_, e) =>
+        {
+            if (e.ChangedButton == MouseButton.Left && NodeAt(e.OriginalSource) is { IsNetwork: false } node)
+            {
+                e.Handled = true;
+                Dialogs.Properties(this, node);
+            }
+        };
         Window.PreviewKeyDown += (_, e) => { if (VM.Renaming) { if (e.Key == Key.Escape) { CancelRename(); e.Handled = true; } else if (e.Key == Key.Enter) { _ = CommitRename(); e.Handled = true; } return; } if (e.Key == Key.F2) { BeginRename(); e.Handled = true; return; } if (e.Key == Key.Insert) { Dialogs.Network(this, true); e.Handled = true; } else if (e.Key == Key.Escape) { Hide(); e.Handled = true; } };
-        Window.Closing += (_, e) => { if (!Exiting) { e.Cancel = true; Hide(); } }; Window.StateChanged += (_, _) => { if (Window.WindowState == WindowState.Minimized) Hide(); }; Window.SizeChanged += (_, _) => QueueSave(); Window.LocationChanged += (_, _) => QueueSave(); VM.ExpansionChanged += (_, _) => QueueSave();
+        Window.Closing += (_, e) =>
+        {
+            if (Exiting) return;
+            e.Cancel = true;
+            if (Preview) Window.Dispatcher.BeginInvoke(() => { _ = Quit(); });
+            else Hide();
+        }; Window.StateChanged += (_, _) => { if (Window.WindowState == WindowState.Minimized) Hide(); }; Window.SizeChanged += (_, _) => QueueSave(); Window.LocationChanged += (_, _) => QueueSave(); VM.ExpansionChanged += (_, _) => QueueSave();
         poll.Tick += async (_, _) => await Refresh(); save.Tick += async (_, _) => { save.Stop(); await SaveWindow(); }; SystemEvents.UserPreferenceChanged += ThemeChanged;
     }
     bool renamingBusy;
@@ -51,7 +76,16 @@ public sealed class MainShell
     void ThemeChanged(object sender, UserPreferenceChangedEventArgs e) { if (Exiting) return; Window.Dispatcher.BeginInvoke(() => { if (Appearance.Apply(VM.Settings.Theme)) VM.RefreshAppearance(); }); }
     public async Task<JsonElement?> Run(string method, object? parameters = null) { try { var result = await Engine.Call(method, parameters); await Refresh(); return result; } catch (Exception e) { Dialog.Message(this, VM.L["Ошибка"], e.Message); return null; } }
     public async Task Patch(object patch) { await Engine.Call("settings", patch); await Refresh(); }
-    public async Task Power() { if (VM.State.Wanted || VM.Connected) { await Run("disconnect"); return; } var n = VM.SelectedNode?.Network ?? VM.State.Networks.FirstOrDefault(n => n.Id == VM.State.ActiveNetworkId) ?? VM.State.Networks.FirstOrDefault(n => n.Status == "approved" && !n.Blocked); if (!VM.State.ApiReady) { OpenSettings(4); return; } if (n == null) { Dialogs.Network(this, false); return; } await Run("connect", new { networkId = n.Id }); }
+    public async Task Power()
+    {
+        if (VM.State.Wanted || VM.Connected) { await Run("disconnect"); return; }
+        if (!VM.State.ApiReady) { OpenSettings(4); return; }
+        var n = VM.SelectedNode?.Network ?? VM.State.Networks.FirstOrDefault(n => n.Id == VM.State.ActiveNetworkId)
+            ?? VM.State.Networks.FirstOrDefault(n => n.CanConnect) ?? VM.State.Networks.FirstOrDefault();
+        if (n == null) { Dialogs.Network(this, false); return; }
+        if (!n.CanConnect) { Dialog.Message(this, n.Name, n.AccessLabel(VM.L)); return; }
+        await Run("connect", new { networkId = n.Id });
+    }
     public void OpenSettings(int page = 0) { if (settings != null) { settings.Activate(); return; } settings = Dialogs.Settings(this, page); settings.Closed += (_, _) => settings = null; settings.Show(); }
     void Admin() { if (Uri.TryCreate(VM.Settings.Server, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http") Open(AdminAddress(uri)); else OpenSettings(4); }
     public static string AdminAddress(Uri uri) { string path = uri.AbsolutePath.TrimEnd('/'); if (path.EndsWith("/api", StringComparison.Ordinal)) path = path[..^4]; return uri.GetLeftPart(UriPartial.Authority) + path + "/api/admin"; }
@@ -59,14 +93,74 @@ public sealed class MainShell
     public void Open(string value) { try { Process.Start(new ProcessStartInfo(value) { UseShellExecute = true }); } catch (Exception e) { Dialog.Message(this, VM.L["Ошибка"], e.Message); } }
     public void Launch(string exe, params string[] values) { try { var start = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), exe)) { UseShellExecute = true }; foreach (var value in values) start.ArgumentList.Add(value); Process.Start(start); } catch (Exception e) { Dialog.Message(this, VM.L["Ошибка"], e.Message); } }
     ContextMenu TrayMenu() { var menu = new ContextMenu(); Add(menu, "Открыть LinkLAN", Restore); Add(menu, "Настройки…", () => { Restore(); OpenSettings(); }); Add(menu, VM.State.Wanted ? "Отключиться" : "Подключиться", async () => await Power()); menu.Items.Add(new Separator()); Add(menu, "Выход", async () => await Quit()); return menu; }
+    internal static NodeVM? NodeAt(object source) =>
+        Ancestor<TreeViewItem>(source as DependencyObject)?.DataContext as NodeVM;
+
     internal ContextMenu Context(NodeVM node)
     {
-        var menu = new ContextMenu(); string id = node.NetworkId; if (node.IsNetwork)
+        var menu = new ContextMenu();
+        string id = node.NetworkId;
+        bool owner = node.Network.OwnerId == VM.State.UserId;
+        var l = VM.L;
+        if (node.IsNetwork)
         {
-            if (VM.State.ActiveNetworkId == id && VM.State.Wanted) Add(menu, "Отключиться", async () => await Run("disconnect")); else Add(menu, "Подключиться", async () => await Run("connect", new { networkId = id }), node.Network.Status == "approved" && !node.Network.Blocked);
-            Add(menu, "Копировать имя", () => Copy(node.Name)); Add(menu, "Свойства", () => Dialog.Message(this, VM.L["Свойства"] + ": " + node.Name, VM.L["Имя сети"] + ": " + node.Name + "\nID: " + id + "\n" + VM.L["Подсеть"] + ": " + node.Network.Subnet + "\n" + VM.L["IP-адрес"] + ": " + node.Network.Ip + "\n" + VM.L["Доступ"] + ": " + node.Network.Mode)); Add(menu, "Обновить", async () => await Run("refresh")); if (node.Network.OwnerId == VM.State.UserId) Add(menu, "Создать приглашение…", async () => { var result = await Run("invite", new { networkId = id }); if (result is JsonElement token && token.ValueKind == JsonValueKind.String) Dialog.Message(this, VM.L["Код приглашения"], token.GetString() ?? "", true); }); menu.Items.Add(new Separator()); Add(menu, node.Network.OwnerId == VM.State.UserId ? "Удалить сеть…" : "Покинуть сеть…", async () => { if (Dialog.Confirm(this, node.Name, VM.L["Подтвердить действие?"])) await Run(node.Network.OwnerId == VM.State.UserId ? "delete" : "leave", new { networkId = id }); });
+            if (VM.State.ActiveNetworkId == id && VM.State.Wanted)
+                Add(menu, "Отключиться", async () => await Run("disconnect"));
+            else
+                Add(menu, "Подключиться", async () => await Run("connect", new { networkId = id }), node.Network.CanConnect);
+            Add(menu, "Копировать имя", () => Copy(node.Name));
+            Add(menu, "Свойства", () => Dialog.Message(this, l["Свойства"] + ": " + node.Name,
+                l["Имя сети"] + ": " + node.Name + "\nID: " + id + "\n" + l["Подсеть"] + ": " + node.Network.Subnet +
+                "\n" + l["IP-адрес"] + ": " + node.Network.Ip + "\n" + l["Доступ"] + ": " + node.Network.Mode +
+                (node.AccessLabel == "" ? "" : "\n" + l["Статус"] + ": " + node.AccessLabel)));
+            Add(menu, "Обновить", async () => await Run("refresh"));
+            if (owner) Add(menu, "Создать приглашение…", async () =>
+            {
+                var result = await Run("invite", new { networkId = id });
+                if (result is JsonElement token && token.ValueKind == JsonValueKind.String)
+                    Dialog.Message(this, l["Код приглашения"], token.GetString() ?? "", true);
+            }, node.Network.CanConnect);
+            menu.Items.Add(new Separator());
+            string label = owner ? "Удалить сеть…" : "Покинуть сеть…";
+            Add(menu, label, async () =>
+            {
+                string question = owner ? "Удалить сеть «{0}» для всех участников? Это действие нельзя отменить." : "Покинуть сеть «{0}»?";
+                if (Dialog.Confirm(this, l[label], string.Format(l[question], node.Name)))
+                    await Run(owner ? "delete" : "leave", new { networkId = id });
+            }, owner ? !node.Network.Blocked : node.Network.Status != "blocked");
+            return menu;
         }
-        else { bool active = VM.Connected && VM.State.ActiveNetworkId == id && System.Net.IPAddress.TryParse(node.Ip, out _); Add(menu, "Копировать IP-адрес", () => Copy(node.Ip)); Add(menu, "Копировать имя", () => Copy(node.Name)); Add(menu, "Пинг", () => { if (System.Net.IPAddress.TryParse(node.Ip, out _)) Launch("ping.exe", "-t", "-S", node.Network.Ip, node.Ip); }, active); Add(menu, "Общие папки", () => { if (System.Net.IPAddress.TryParse(node.Ip, out _)) Open("\\\\" + node.Ip); }, active); Add(menu, "Удалённый рабочий стол", () => { if (System.Net.IPAddress.TryParse(node.Ip, out _)) Launch("mstsc.exe", "/v:" + node.Ip); }, active); menu.Items.Add(new Separator()); Add(menu, "Свойства", () => Dialogs.Properties(this, node)); if (node.Network.OwnerId == VM.State.UserId && node.Peer?.Id != VM.State.DeviceId) { menu.Items.Add(new Separator()); if (node.Peer?.Status == "pending") Add(menu, "Одобрить устройство", async () => await Run("approve-member", new { networkId = id, peerId = node.Id })); Add(menu, "Заблокировать устройство", async () => { if (Dialog.Confirm(this, node.Name, VM.L["Подтвердить действие?"])) await Run("block-member", new { networkId = id, peerId = node.Id }); }); Add(menu, "Удалить устройство", async () => { if (Dialog.Confirm(this, node.Name, VM.L["Подтвердить действие?"])) await Run("remove-member", new { networkId = id, peerId = node.Id }); }); } }
+
+        bool hasIp = System.Net.IPAddress.TryParse(node.Ip, out var address) &&
+            address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork;
+        string ip = address?.ToString() ?? "";
+        bool Active() => !Preview && VM.Connected && VM.State.ActiveNetworkId == id && hasIp &&
+            node.Ip == ip && VM.Networks.Any(n => n.Id == id && n.Children.Contains(node));
+        Add(menu, "Копировать IP-адрес", () => Copy(node.Ip), hasIp);
+        Add(menu, "Копировать имя", () => Copy(node.Name));
+        Add(menu, "Пинг", () => { if (Active()) Launch("ping.exe", "-t", "-S", node.Network.Ip, ip); }, Active());
+        Add(menu, "Общие папки", () => { if (Active()) Open("\\\\" + ip); }, Active());
+        Add(menu, "Удалённый рабочий стол", () => { if (Active()) Launch("mstsc.exe", "/v:" + ip); }, Active());
+        menu.Items.Add(new Separator());
+        Add(menu, "Свойства", () => Dialogs.Properties(this, node));
+        if (owner && node.Peer?.Id != VM.State.DeviceId)
+        {
+            menu.Items.Add(new Separator());
+            var target = new { networkId = id, peerId = node.Id };
+            if (node.Peer?.Status == "pending")
+                Add(menu, "Одобрить устройство", async () => await Run("approve-member", target));
+            void MemberAction(string label, string question, string method)
+            {
+                Add(menu, label, async () =>
+                {
+                    string message = string.Format(l[question], node.Name, node.Network.Name) +
+                        "\n\n" + l["ID устройства"] + ": " + node.Id;
+                    if (Dialog.Confirm(this, l[label], message)) await Run(method, target);
+                });
+            }
+            MemberAction("Заблокировать устройство", "Заблокировать устройство «{0}» в сети «{1}»?", "block-member");
+            MemberAction("Удалить устройство", "Удалить устройство «{0}» из сети «{1}»?", "remove-member");
+        }
         return menu;
     }
     void Add(ContextMenu menu, string label, Action action, bool enabled = true) { var item = new MenuItem { Header = VM.L[label], IsEnabled = enabled }; item.Click += (_, _) => action(); menu.Items.Add(item); }

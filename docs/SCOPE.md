@@ -1,17 +1,17 @@
-# Реализация и границы версии 0.2.1
+# Возможности и ограничения LinkLAN 0.7.5
 
 | Пункт | Состояние |
 |---|---|
-| Windows 10/11 x64 | Native Win32 UI и cross-compiled EXE. Runtime QA на Windows нужен |
+| Windows 10/11 x64 | Оболочка C# / WPF и отдельный Go-движок. Требуется проверка на Windows |
 | Подключение по домену без аккаунта | Одноразовый Ed25519 challenge, постоянный ключ устройства, JWT/refresh; совместимость со старыми устройствами |
-| Компактный Windows UI | 360 × 480 при 100% DPI, ON/OFF, создание/вступление, тёмная/светлая тема; свой ПК только в верхней панели |
+| Компактный Windows UI | 360 × 500 при 100% DPI, ON/OFF, создание сетей и вступление, тёмная, светлая и системная темы. Свой ПК только в верхней панели |
 | Доступность участников | Настоящий ICMP через виртуальный IP, четыре палочки слева, обновление примерно раз в 4 s в активной сети |
-| Брандмауэр | Запрос согласия при первом запуске; сохранённое разрешение для LinkLAN.exe и всех протоколов своего виртуального адаптера/подсети |
-| Email/password, JWT, rotating refresh, logout | API и admin; формы регистрации/входа удалены из Windows-клиента. Argon2id 64 MiB / t=3 / p=2 |
+| Брандмауэр | «Система → Исключения брандмауэра». Сохранённое разрешение для LinkLAN-engine.exe и всех протоколов своего виртуального адаптера и подсети |
+| Email/password, JWT, rotating refresh, logout | API для совместимости со старыми аккаунтами. Для Windows-клиента достаточно ключа устройства |
 | Восстановление пароля | Одноразовый hashed token, SMTP STARTTLS, отзыв сессий; SMTP надо настроить |
 | Сети и уникальные IPv4 | PostgreSQL, блокировка строки сети при IP allocation, /24 из 10.32.0.0–10.255.255.0 |
 | Private/password/invite/approval | Реализованы. Invite — код, не OS deep-link handler |
-| Список участников | Другие устройства: имя, IP и ICMP RTT; server online/last seen/version и tunnel route в сведениях |
+| Список участников | Имя, IP и ICMP, пометка о заявке. В свойствах доступны ID, отпечаток ключа и тип соединения |
 | Wintun | Реальные DLL calls и конфигурация интерфейса. Проверить Windows + Defender |
 | TCP, UDP, ICMP | Передача IPv4 через адаптер; end-to-end Windows тест ещё нужен |
 | NAT traversal | IPv4 STUN Binding/XOR-MAPPED-ADDRESS на tunnel socket + UDP probes |
@@ -21,10 +21,10 @@
 | MTU | Inner 1280, frame/relay overhead укладываются в обычный Ethernet MTU |
 | Переподключение | GUI, fresh ephemeral key, exponential retry. Headless не supervised service |
 | Peer actions | Copy IP, Ping, info, remove, block, approve |
-| Admin | Users/networks/devices, блокировка, последние 100 audit events, relay stats |
+| Панель администратора | Отдельный токен, управление пользователями, сетями, устройствами, приглашениями и заявками, журнал действий |
 | Логи | Backend JSON, audit_log, client log + crash output; payload/secrets не пишутся |
 | Мониторинг | Prometheus counters/gauges + Grafana dashboard |
-| Updater | Verify/stage/install/rollback код; нужен publisher key, Windows QA и Authenticode |
+| Обновления | WPF открывает GitHub Releases. Обновление через установщик или полный ZIP, без автоматической замены EXE |
 | Горизонтальные API реплики | Общая БД/Redis/pubsub; схема защищена advisory lock, нагрузка не измерена |
 | Несколько relay регионов | Не реализовано, один узел в Compose |
 | Windows системная служба | Не реализована; core в процессе GUI или headless |

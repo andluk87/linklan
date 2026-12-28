@@ -67,6 +67,7 @@ type Engine struct {
 	OnStatus        func(string)
 	closed          bool
 	closeOnce       sync.Once
+	readFailure     sync.Once
 	stunTransaction []byte
 	External        string
 }
@@ -146,12 +147,12 @@ func Start(parent context.Context, api *API, network string, factory AdapterFact
 	}
 	e.nonce = make([]byte, 16)
 	rand.Read(e.nonce)
+	e.say("VPN подключён · " + e.session.Network.IP)
 	e.wg.Add(4)
 	go func() { defer e.wg.Done(); e.receive() }()
 	go func() { defer e.wg.Done(); e.readAdapter() }()
 	go func() { defer e.wg.Done(); e.maintain() }()
 	go func() { defer e.wg.Done(); e.realtime() }()
-	e.say("VPN подключён · " + e.session.Network.IP)
 	return e, nil
 }
 func (e *Engine) say(s string) {
@@ -297,11 +298,23 @@ func (e *Engine) probePeer(p *peer) {
 		e.sendRelay(p, frame)
 	}
 }
+
+// The session owner waits for Done and closes both readers. Calling Close
+// from a reader would wait for that same goroutine to exit.
+func (e *Engine) failRead(source string, err error) {
+	e.readFailure.Do(func() {
+		if e.ctx.Err() == nil {
+			e.cancel()
+			e.say(fmt.Sprintf("VPN: ошибка чтения %s: %v", source, err))
+		}
+	})
+}
 func (e *Engine) readAdapter() {
 	buf := make([]byte, protocol.MTU)
-	for {
+	for e.ctx.Err() == nil {
 		n, err := e.adapter.Read(buf)
 		if err != nil {
+			e.failRead("адаптера", err)
 			return
 		}
 		source, destination, err := protocol.IPv4(buf[:n])
@@ -321,16 +334,17 @@ func (e *Engine) readAdapter() {
 			}
 		}
 		e.mu.Unlock()
-		if e.ctx.Err() != nil {
-			return
-		}
 	}
 }
 func (e *Engine) receive() {
 	buf := make([]byte, 1600)
-	for {
+	for e.ctx.Err() == nil {
 		n, remote, err := e.conn.ReadFromUDP(buf)
 		if err != nil {
+			if datagramError(err) {
+				continue
+			}
+			e.failRead("UDP", err)
 			return
 		}
 		b := buf[:n]

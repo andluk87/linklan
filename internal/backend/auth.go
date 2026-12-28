@@ -180,7 +180,7 @@ func (s *Server) revokeFamily(r *http.Request, family, uid string) {
 		var a model.RelayAuth
 		raw, _ := s.redis.Get(r.Context(), "auth:"+id).Bytes()
 		if json.Unmarshal(raw, &a) == nil && a.AuthSession == family {
-			s.revokeDevice(r.Context(), id)
+			s.revokeSessionIfCurrent(r.Context(), id, a.NetworkID, raw)
 		}
 	}
 }

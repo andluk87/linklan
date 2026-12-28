@@ -208,7 +208,9 @@ func (c *Controller) rename(ctx context.Context, name string) error {
 	a := c.api
 	c.mu.Unlock()
 	if a != nil {
-		if e := a.ConnectDevice(ctx, name); e != nil {
+		// A new device login would replace the auth session used by heartbeat.
+		// Registering this same key updates its name using the current session.
+		if _, e := a.RegisterDevice(ctx, name); e != nil {
 			return e
 		}
 	}
@@ -228,6 +230,15 @@ func (c *Controller) attach(ctx context.Context, server, name string) error {
 	name = strings.TrimSpace(name)
 	if len(name) < 1 || len(name) > 64 || strings.ContainsAny(name, "|\r\n\x00") {
 		return fmt.Errorf("Укажите имя до 64 байт")
+	}
+	c.mu.Lock()
+	sameServer := c.api != nil && c.api.Base == normalized+"/api"
+	c.mu.Unlock()
+	if sameServer {
+		if name != c.store.Snapshot().DeviceName {
+			return c.rename(ctx, name)
+		}
+		return c.refresh(ctx)
 	}
 	a, e := tunnel.NewDeviceAPI(c.store, normalized)
 	if e != nil {
@@ -621,7 +632,13 @@ func (c *Controller) Handle(method string, raw json.RawMessage) (any, error) {
 					return e
 				}
 			} else {
-				if b.Invite != "" {
+				b.Name = strings.TrimSpace(b.Name)
+				if b.Mode == "invite" || (b.Mode == "" && b.Invite != "") {
+					b.Invite = strings.TrimSpace(b.Invite)
+					if b.Invite == "" {
+						return fmt.Errorf("Введите код приглашения")
+					}
+					b.Password = ""
 					var invite struct {
 						ID string `json:"network_id"`
 					}
@@ -629,6 +646,8 @@ func (c *Controller) Handle(method string, raw json.RawMessage) (any, error) {
 						return e
 					}
 					b.Name = invite.ID
+				} else {
+					b.Invite = ""
 				}
 				if b.Name == "" {
 					return fmt.Errorf("Введите имя сети или код приглашения")
@@ -659,9 +678,6 @@ func (c *Controller) Handle(method string, raw json.RawMessage) (any, error) {
 			c.mu.Lock()
 			active, device := c.activeID, c.deviceID
 			c.mu.Unlock()
-			if active == b.NetworkID {
-				c.disconnect(true)
-			}
 			verb, path, body := "DELETE", "/networks/"+url.PathEscape(b.NetworkID), any(nil)
 			if method == "leave" {
 				verb = "POST"
@@ -670,6 +686,9 @@ func (c *Controller) Handle(method string, raw json.RawMessage) (any, error) {
 			}
 			if e := c.call(ctx, verb, path, body, nil); e != nil {
 				return e
+			}
+			if active == b.NetworkID {
+				c.disconnect(true)
 			}
 			return c.refresh(ctx)
 

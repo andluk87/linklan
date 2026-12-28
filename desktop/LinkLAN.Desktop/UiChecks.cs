@@ -10,11 +10,62 @@ namespace LinkLAN.Desktop;
 
 public static class UiChecks
 {
+    static void CheckBridgeArguments()
+    {
+        var live = Program.BridgeArguments(["--show", "--allow-http"]);
+        Assert(!live.Check && !live.Preview && live.Arguments.SequenceEqual(["--allow-http"]), "live arguments changed");
+        foreach (string[] options in new string[][] {
+            ["--ui-preview-theme", "dark"], ["--ui-preview-language=en"], ["--ui-preview-dpi", "144"],
+            ["--ui-preview-large"], ["--ui-preview-theme"] })
+        {
+            var args = Program.BridgeArguments(options);
+            Assert(args.Preview && !args.Check && args.Arguments.SequenceEqual(options.Prepend("--ui-preview")), "preview option could open live profile");
+        }
+        var disabled = Program.BridgeArguments(["--ui-preview=false", "--headless"]);
+        Assert(disabled.Preview && disabled.Arguments.SequenceEqual(["--ui-preview"]), "preview isolation can be disabled");
+        var check = Program.BridgeArguments(["--ui-check", "--ui-preview", "--ui-preview-large=false"]);
+        Assert(check.Check && check.Preview && check.Arguments[0] == "--ui-preview-large" && !check.Arguments.Contains("--ui-preview-large=false"), "UI check lost large preview");
+    }
+
+    static void CheckNetworkActions(MainShell shell)
+    {
+        var vm = shell.VM;
+        var peer = vm.Networks.Single(n => n.Id == vm.State.ActiveNetworkId).Children[1];
+        var menu = shell.Context(peer).Items.OfType<MenuItem>().ToList();
+        foreach (var label in new[] { "Пинг", "Общие папки", "Удалённый рабочий стол" })
+            Assert(!menu.Single(m => Equals(m.Header, vm.L[label])).IsEnabled, "preview can start a real network action");
+        Assert(MainShell.NodeAt(shell.Tree) == null, "empty tree space has a command target");
+        var cell = Descendants<TextBlock>(shell.Tree).First(t => t.IsVisible &&
+            System.Windows.Automation.AutomationProperties.GetAutomationId(t) == "PeerIp");
+        Assert(MainShell.NodeAt(cell) == cell.DataContext, "peer command targets a different row");
+
+        var test = new MainVM();
+        void Change(string status, string language = "ru", bool blocked = false) => test.Apply(new PublicState
+        {
+            Version = "test", Settings = new Preferences { Language = language },
+            Networks = [new NetworkInfo { Id = "new", Name = "LAN", Status = status, Blocked = blocked }]
+        });
+        Change("pending");
+        var row = test.Networks.Single();
+        bool CanConnect() => shell.Context(row).Items.OfType<MenuItem>().First().IsEnabled;
+        Assert(!CanConnect() && row.Name == "LAN" && row.AccessLabel == "Ожидает принятия", "pending membership indistinguishable");
+        Change("pending", "en");
+        Assert(row.AccessLabel == "Pending approval", "membership status not translated");
+        Change("approved");
+        Assert(ReferenceEquals(row, test.Networks.Single()) && CanConnect() && row.AccessLabel == "", "approval did not update existing row");
+        Change("approved", blocked: true);
+        Assert(!CanConnect() && row.AccessLabel != "", "blocked network can connect");
+        Change("blocked");
+        Assert(!CanConnect() && !shell.Context(row).Items.OfType<MenuItem>().Last().IsEnabled, "blocked member can leave or connect");
+    }
+
     public static async Task<int> Run(MainShell shell, string[] args)
     {
         int index = Array.IndexOf(args, "--validation-dir"); string path = index >= 0 && index + 1 < args.Length ? Path.GetFullPath(args[index + 1]) : Path.Combine(AppContext.BaseDirectory, "validation"); Directory.CreateDirectory(path); var results = new List<object>(); try
         {
+            CheckBridgeArguments();
             shell.Window.Show(); await Layout(); Assert(shell.VM.Networks.Count == 50, "large fixture missing"); var first = shell.VM.Networks[0].Children[0]; Assert(shell.VM.Networks[0].Children[1].Name == shell.VM.Networks[0].Children[2].Name, "duplicate-name fixture missing");
+            CheckNetworkActions(shell);
             foreach (string theme in new[] { "light", "dark" }) foreach (double scale in new[] { 1.0, 1.25, 1.5, 1.75, 2.0 }) foreach (int width in new[] { 320, 360, 420 })
             {
                 Appearance.Apply(theme, true); shell.VM.RefreshAppearance(); shell.Window.Width = width; shell.Window.Height = 500; var root = (FrameworkElement)shell.Window.Content; root.LayoutTransform = new ScaleTransform(scale, scale); shell.Window.Width = width * scale; shell.Window.Height = 500 * scale; await Layout(); var power = shell.Find<Button>("PowerButton"); power.Focus(); await Layout(); Assert(power.FocusVisualStyle == null, "power has rectangular default focus visual"); Assert(power.ActualWidth == 54 && power.ActualHeight == 54, "power circle stretched");

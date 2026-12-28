@@ -18,7 +18,8 @@ def publish(root):
             or manifest['sha256'] != hashlib.sha256(bundle.read_bytes()).hexdigest()
             or manifest['size'] != bundle.stat().st_size):
         raise ValueError('Release version, ZIP and manifest must match; build the client first')
-    downloads = root / 'web' / 'downloads'
+    web = root / 'web'
+    downloads = web / 'downloads'
     downloads.mkdir(parents=True, exist_ok=True)
     shutil.copy2(bundle, downloads / name)
     shutil.copy2(releases / 'latest.json', downloads / 'latest.json')
@@ -40,6 +41,16 @@ def publish(root):
         if item.is_file() and item.suffix in ('.zip', '.exe'):
             checks.append(f'{hashlib.sha256(item.read_bytes()).hexdigest()}  {item.name}')
     (downloads / 'SHA256SUMS.txt').write_text('\n'.join(checks) + '\n')
+    # The unprivileged Nginx worker reads these through a read-only bind mount.
+    # A private build umask and copy2 can otherwise leave a working site returning 403.
+    for folder in (web, downloads):
+        folder.chmod(0o755)
+    public = [web / name for name in ('index.html', 'guide.html', 'style.css', 'app.js')]
+    public += [downloads / name, downloads / 'latest.json', downloads / installer.name,
+               source, downloads / 'SHA256SUMS.txt']
+    for item in public:
+        if item.is_file() and not item.is_symlink():
+            item.chmod(0o644)
     print(f'Published LinkLAN {version} to web/downloads')
 
 

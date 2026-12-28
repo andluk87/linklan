@@ -5,6 +5,7 @@ package tunnel
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -20,6 +21,18 @@ import (
 	"linklan/internal/model"
 	"linklan/internal/protocol"
 )
+
+// Winsock reports truncated datagrams and ICMP replies as read errors.
+// Neither prevents the same socket from receiving the next packet.
+func datagramError(err error) bool {
+	code, _ := errors.AsType[syscall.Errno](err)
+	switch code {
+	case windows.WSAEMSGSIZE, windows.WSAECONNRESET, windows.WSAENETRESET,
+		windows.WSAECONNREFUSED, windows.WSAEHOSTUNREACH, windows.WSAENETUNREACH:
+		return true
+	}
+	return false
+}
 
 type wintunAdapter struct {
 	mu                                           sync.Mutex

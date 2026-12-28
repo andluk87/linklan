@@ -317,13 +317,25 @@ func (s *Server) leaveNetwork(w http.ResponseWriter, r *http.Request) error {
 	if e := validID(id); e != nil {
 		return e
 	}
-	_, e := s.db.Exec(r.Context(), `DELETE FROM network_members WHERE network_id=$1 AND device_id=$2`, id, b.DeviceID)
+	// A block is a decision by the owner or administrator. Leaving must not
+	// clear it, even when a block races the request.
+	result, e := s.db.Exec(r.Context(), `DELETE FROM network_members WHERE network_id=$1 AND device_id=$2 AND status<>'blocked'`, id, b.DeviceID)
 	if e != nil {
 		return e
 	}
-	s.revokeDevice(r.Context(), b.DeviceID)
-	s.audit(r.Context(), who(r).User.ID, "network_leave", id)
-	s.event(r.Context(), id, "", "peer_removed")
+	if result.RowsAffected() == 0 {
+		var blocked bool
+		if e = s.db.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM network_members WHERE network_id=$1 AND device_id=$2 AND status='blocked')`, id, b.DeviceID).Scan(&blocked); e != nil {
+			return e
+		}
+		if blocked {
+			return forbidden()
+		}
+	} else {
+		s.revokeNetworkSession(r.Context(), id, b.DeviceID)
+		s.audit(r.Context(), who(r).User.ID, "network_leave", id)
+		s.event(r.Context(), id, "", "peer_removed")
+	}
 	output(w, 200, map[string]bool{"ok": true})
 	return nil
 }
@@ -339,15 +351,21 @@ func (s *Server) deleteNetwork(w http.ResponseWriter, r *http.Request) error {
 	var ids []string
 	for rows.Next() {
 		var id string
-		rows.Scan(&id)
+		if e = rows.Scan(&id); e != nil {
+			rows.Close()
+			return e
+		}
 		ids = append(ids, id)
 	}
 	rows.Close()
+	if e = rows.Err(); e != nil {
+		return e
+	}
 	if _, e = s.db.Exec(r.Context(), `DELETE FROM networks WHERE id=$1`, id); e != nil {
 		return e
 	}
 	for _, d := range ids {
-		s.revokeDevice(r.Context(), d)
+		s.revokeNetworkSession(r.Context(), id, d)
 	}
 	s.audit(r.Context(), who(r).User.ID, "network_deleted", id)
 	s.event(r.Context(), id, "", "network_updated")
@@ -368,18 +386,19 @@ func (s *Server) modifyMember(w http.ResponseWriter, r *http.Request, block bool
 	if e := validID(peer); e != nil {
 		return e
 	}
-	var e error
+	query := `DELETE FROM network_members WHERE network_id=$1 AND device_id=$2`
 	if block {
-		_, e = s.db.Exec(r.Context(), `UPDATE network_members SET status='blocked',virtual_ip=NULL WHERE network_id=$1 AND device_id=$2`, id, peer)
-	} else {
-		_, e = s.db.Exec(r.Context(), `DELETE FROM network_members WHERE network_id=$1 AND device_id=$2`, id, peer)
+		query = `UPDATE network_members SET status='blocked',virtual_ip=NULL WHERE network_id=$1 AND device_id=$2`
 	}
+	result, e := s.db.Exec(r.Context(), query, id, peer)
 	if e != nil {
 		return e
 	}
-	s.revokeDevice(r.Context(), peer)
-	s.audit(r.Context(), who(r).User.ID, "member_removed", peer)
-	s.event(r.Context(), id, "", "peer_removed")
+	if result.RowsAffected() > 0 {
+		s.revokeNetworkSession(r.Context(), id, peer)
+		s.audit(r.Context(), who(r).User.ID, "member_removed", peer)
+		s.event(r.Context(), id, "", "peer_removed")
+	}
 	output(w, 200, map[string]bool{"ok": true})
 	return nil
 }

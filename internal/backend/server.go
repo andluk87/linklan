@@ -221,6 +221,45 @@ func (s *Server) revokeDevice(ctx context.Context, id string) {
 	s.redis.Del(ctx, "auth:"+id, "endpoint:"+id)
 	s.event(ctx, "", "", "peer_offline")
 }
+
+// Each device has one active tunnel, even when it belongs to several networks.
+// Only revoke the session that was checked. A concurrent reconnect may have
+// already installed a new generation (possibly for a different network).
+func (s *Server) revokeSessionIfCurrent(ctx context.Context, id, network string, raw []byte) {
+	removed, err := s.redis.Eval(ctx, `
+		if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+		redis.call('DEL', KEYS[1], KEYS[2])
+		return 1`, []string{"auth:" + id, "endpoint:" + id}, raw).Int()
+	if err != nil {
+		slog.Error("session_revoke_failed", "error", err)
+	} else if removed == 1 {
+		s.event(ctx, network, "", "peer_offline")
+	}
+}
+
+func (s *Server) revokeNetworkSession(ctx context.Context, network, device string) {
+	// Match the canonical UUIDs returned by PostgreSQL when the tunnel started.
+	n, err := protocol.ParseID(network)
+	if err != nil {
+		return
+	}
+	d, err := protocol.ParseID(device)
+	if err != nil {
+		return
+	}
+	raw, err := s.redis.Get(ctx, "auth:"+d.String()).Bytes()
+	if err != nil {
+		if !errors.Is(err, redis.Nil) {
+			slog.Error("session_lookup_failed", "error", err)
+		}
+		return
+	}
+	var a model.RelayAuth
+	if json.Unmarshal(raw, &a) == nil && a.NetworkID == n.String() {
+		s.revokeSessionIfCurrent(ctx, d.String(), a.NetworkID, raw)
+	}
+}
+
 func (s *Server) Router() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {

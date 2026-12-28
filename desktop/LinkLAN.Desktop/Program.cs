@@ -17,9 +17,9 @@ public static class Program
     public static int Main(string[] args)
     {
         if (args.Contains("--version")) { Console.WriteLine(typeof(Program).Assembly.GetName().Version?.ToString(3)); return 0; }
-        if (args.Contains("--quit")) return QuitExisting();
-        if (args.Contains("--autostart") || args.Contains("--headless") || args.Contains("--self-test")) return Forward(args);
-        bool check = args.Contains("--ui-check"), preview = check || args.Any(a => a.StartsWith("--ui-preview", StringComparison.Ordinal));
+        var (check, preview, bridgeArgs) = BridgeArguments(args);
+        if (!preview && args.Contains("--quit")) return QuitExisting();
+        if (!preview && (args.Contains("--autostart") || args.Contains("--headless") || args.Contains("--self-test"))) return Forward(args);
         if (!preview && !new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
         {
             try { var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = true, Verb = "runas" }; foreach (var arg in args) start.ArgumentList.Add(arg); Process.Start(start); return 0; } catch { return 1; }
@@ -29,7 +29,7 @@ public static class Program
         app.DispatcherUnhandledException += (_, e) => { Log(e.Exception); if (check) { CheckFailure(args, e.Exception); app.Shutdown(1); } else MessageBox.Show(e.Exception.Message, "LinkLAN", MessageBoxButton.OK, MessageBoxImage.Error); e.Handled = true; };
         try
         {
-            Appearance.Load(); var bridgeArgs = BridgeArguments(args, check); var engine = new EngineClient(bridgeArgs); var shell = new MainShell(engine, args, preview); app.MainWindow = shell.Window;
+            Appearance.Load(); var engine = new EngineClient(bridgeArgs); var shell = new MainShell(engine, args, preview); app.MainWindow = shell.Window;
             if (!preview) _ = Listen(shell);
             app.Startup += async (_, _) => { try { await shell.Initialize(); if (check) { int result = await UiChecks.Run(shell, args); await shell.Quit(); Environment.ExitCode = result; } else shell.Start(); } catch (Exception e) { Log(e); if (check) CheckFailure(args, e); else MessageBox.Show(e.Message, "LinkLAN", MessageBoxButton.OK, MessageBoxImage.Error); await shell.Quit(); Environment.ExitCode = 1; } };
             app.Run(); return Environment.ExitCode;
@@ -38,7 +38,30 @@ public static class Program
         finally { if (singleton != null) { try { singleton.ReleaseMutex(); } catch { } singleton.Dispose(); } }
     }
     static void CheckFailure(string[] args, Exception error) { int i = Array.IndexOf(args, "--validation-dir"); string path = i >= 0 && i + 1 < args.Length ? args[i + 1] : Path.Combine(AppContext.BaseDirectory, "validation"); Directory.CreateDirectory(path); File.WriteAllText(Path.Combine(path, "wpf-check.json"), System.Text.Json.JsonSerializer.Serialize(new { passed = false, error = error.ToString() })); }
-    static string[] BridgeArguments(string[] args, bool check) { var result = new List<string>(); for (int i = 0; i < args.Length; i++) { if (args[i].StartsWith("--ui-preview", StringComparison.Ordinal)) { result.Add(args[i]); if (args[i] is "--ui-preview-theme" or "--ui-preview-language" or "--ui-preview-dpi") { if (i + 1 < args.Length) result.Add(args[++i]); } } else if (args[i] == "--allow-http") result.Add(args[i]); } if (check && !result.Contains("--ui-preview")) result.Add("--ui-preview-large"); return result.ToArray(); }
+    internal static (bool Check, bool Preview, string[] Arguments) BridgeArguments(string[] args)
+    {
+        bool check = args.Contains("--ui-check");
+        bool preview = check || args.Any(a => a.StartsWith("--ui-preview", StringComparison.Ordinal));
+        var result = new List<string>();
+        // Go opens the live profile unless it receives an explicit preview flag.
+        // Put it first so a missing option value cannot consume it.
+        string mode = check ? "--ui-preview-large" : "--ui-preview";
+        if (preview) result.Add(mode);
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            if (arg == mode || arg.StartsWith(mode + "=", StringComparison.Ordinal)) continue;
+            if (arg == "--allow-http" || arg.StartsWith("--ui-preview", StringComparison.Ordinal))
+            {
+                result.Add(arg);
+                if (arg is "--ui-preview-theme" or "--ui-preview-language" or "--ui-preview-dpi")
+                {
+                    if (i + 1 < args.Length) result.Add(args[++i]);
+                }
+            }
+        }
+        return (check, preview, result.ToArray());
+    }
     static int Forward(string[] args) { var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "LinkLAN-engine.exe")) { UseShellExecute = false }; foreach (var arg in args) start.ArgumentList.Add(arg); using var child = Process.Start(start); child!.WaitForExit(); return child.ExitCode; }
     static int QuitExisting()
     {

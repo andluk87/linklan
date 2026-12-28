@@ -13,7 +13,8 @@ output = downloads / f'LinkLAN-update-v{version}.zip'
 temporary = output.with_suffix('.zip.partial')
 # Match exact paths at project root. In particular, vendor/**/compose.go
 # is a Go dependency and must never be treated as a Docker Compose file.
-preserved = {'.env', 'compose.yml', 'compose.caddy.yml', 'compose.tls.yml', 'compose.test.yml', 'compose.api.yml'}
+preserved = {'.env', 'compose.yml', 'compose.caddy.yml', 'compose.tls.yml', 'compose.test.yml',
+             'compose.api.yml', 'compose.api-8191.yml', 'compose.admin.yml'}
 selected = [f'LinkLAN-Windows-x64-v{version}.zip', 'latest.json', source.name]
 expected = set()
 try:
@@ -49,6 +50,7 @@ try:
         if archive.testzip() is not None:
             raise ValueError('Update ZIP failed its CRC check')
     temporary.replace(output)
+    output.chmod(0o644)
 finally:
     temporary.unlink(missing_ok=True)
 
