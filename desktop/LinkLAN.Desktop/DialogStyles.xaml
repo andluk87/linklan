@@ -88,13 +88,13 @@
             <ContentPresenter VerticalAlignment="Center"/>
           </Border>
           <ControlTemplate.Triggers>
-            <Trigger Property="IsSelected" Value="True">
-              <Setter TargetName="Row" Property="Background" Value="{DynamicResource NavSelection}"/>
-              <Setter Property="Foreground" Value="White"/>
-            </Trigger>
             <Trigger Property="IsMouseOver" Value="True">
               <Setter TargetName="Row" Property="Background" Value="{DynamicResource Hover}"/>
               <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+            </Trigger>
+            <Trigger Property="IsSelected" Value="True">
+              <Setter TargetName="Row" Property="Background" Value="{DynamicResource NavSelection}"/>
+              <Setter Property="Foreground" Value="White"/>
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
@@ -112,9 +112,9 @@
           <Grid Background="Transparent">
             <Grid.ColumnDefinitions><ColumnDefinition Width="22"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
             <Ellipse x:Name="Ring" Width="17" Height="17" HorizontalAlignment="Left"
-                     Stroke="{DynamicResource Accent}" StrokeThickness="1.5"/>
+                     Fill="{DynamicResource RadioFill}" Stroke="{DynamicResource RadioEdge}" StrokeThickness="1.5"/>
             <Ellipse x:Name="Dot" Width="8" Height="8" Margin="4.5,0,0,0" HorizontalAlignment="Left"
-                     Fill="{DynamicResource Accent}" Visibility="Collapsed"/>
+                     Fill="{DynamicResource RadioDot}" Visibility="Collapsed"/>
             <ContentPresenter Grid.Column="1" VerticalAlignment="Center"/>
           </Grid>
           <ControlTemplate.Triggers>
@@ -168,11 +168,11 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="RadioButton">
-          <Border x:Name="Tab" Padding="8,2" Background="{DynamicResource Sidebar}" CornerRadius="5,5,0,0">
+          <Border x:Name="Tab" Padding="8,2" Background="{DynamicResource IdleTab}" CornerRadius="5,5,0,0">
             <TextBlock Text="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}" VerticalAlignment="Center"/>
           </Border>
           <ControlTemplate.Triggers>
-            <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{DynamicResource Text}"/></Trigger>
+            <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{DynamicResource Name}"/></Trigger>
             <Trigger Property="IsChecked" Value="True">
               <Setter TargetName="Tab" Property="Background" Value="{DynamicResource Panel}"/>
               <Setter Property="Foreground" Value="{DynamicResource Text}"/>

@@ -14,7 +14,7 @@ public sealed class Dialog
     public Window Window { get; }
     public StackPanel Body { get; } = new();
     public DockPanel Content { get; } = new() { Margin = new Thickness(9) };
-    public DockPanel Footer { get; } = new() { Margin = new Thickness(9, 0, 9, 9), Visibility = Visibility.Collapsed };
+    public DockPanel Footer { get; } = new() { LastChildFill = false, Margin = new Thickness(9, 0, 9, 9), Visibility = Visibility.Collapsed };
     public TextBlock Error { get; } = new() { Style = Style("DialogError") };
     readonly StackPanel buttons = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
 
@@ -132,6 +132,41 @@ public sealed class Dialog
 
 public static class Dialogs
 {
+    public static Window AboutWindow(MainShell shell)
+    {
+        var vm = shell.VM;
+        var d = new Dialog(shell, vm.L["О программе LinkLAN"], 364);
+        var layout = new DockPanel();
+        var emblem = new Image { Source = shell.Window.Icon, Width = 72, Height = 72, Margin = new Thickness(0, 0, 10, 0) };
+        RenderOptions.SetBitmapScalingMode(emblem, BitmapScalingMode.HighQuality);
+        layout.Children.Add(emblem);
+
+        var details = new StackPanel();
+        details.Children.Add(new TextBlock { Text = $"LinkLAN v{vm.State.Version} · Windows x64", FontWeight = FontWeights.SemiBold });
+        var project = new StackPanel();
+        project.Children.Add(new TextBlock { Text = "C# / WPF · Go / Wintun" });
+        var link = new TextBlock { Text = MainShell.ProjectUrl, TextDecorations = TextDecorations.Underline };
+        link.SetResourceReference(TextBlock.ForegroundProperty, "Name");
+        var open = new Button
+        {
+            Content = link, Style = Dialog.Style("IpButton"), HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, 5, 0, 0)
+        };
+        open.Click += (_, _) => shell.Open(MainShell.ProjectUrl);
+        project.Children.Add(open);
+        var panel = new Border
+        {
+            Padding = new Thickness(10), Margin = new Thickness(0, 6, 0, 4), BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10), Child = project
+        };
+        panel.SetResourceReference(Border.BackgroundProperty, "Sidebar");
+        panel.SetResourceReference(Border.BorderBrushProperty, "GroupBorder");
+        details.Children.Add(panel);
+        layout.Children.Add(details);
+        d.Body.Children.Add(layout);
+        return d.Window;
+    }
+
     public static Window Settings(MainShell shell, int initial = 0)
     {
         var vm = shell.VM;
@@ -364,6 +399,7 @@ public static class Dialogs
                 Content = new TextBlock { Text = l["По приглашению"], TextWrapping = TextWrapping.Wrap },
                 Style = Dialog.Style("Switch"), VerticalAlignment = VerticalAlignment.Center
             };
+            d.Footer.LastChildFill = true;
             d.Footer.Children.Add(mode);
         }
         else

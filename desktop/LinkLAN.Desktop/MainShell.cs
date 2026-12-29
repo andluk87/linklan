@@ -27,7 +27,16 @@ public sealed class MainShell
         using (var stream = Resource.Open("logo.png")) { var image = new BitmapImage(); image.BeginInit(); image.CacheOption = BitmapCacheOption.OnLoad; image.StreamSource = stream; image.EndInit(); image.Freeze(); Find<Image>("BrandImage").Source = image; Window.Icon = image; }
         Find<Button>("CloseButton").Click += (_, _) => Window.Close(); Find<Button>("MinimizeButton").Click += (_, _) => Hide(); Find<Button>("PowerButton").Click += async (_, _) => await Power(); Find<Button>("StatusButton").Click += (_, _) => { if (VM.HasError) Dialog.Message(this, VM.L["Ошибка подключения"], VM.State.Error); }; Find<Button>("OwnIpButton").Click += (_, _) => Copy(VM.State.OwnIp);
         Menu("SettingsMenu", () => OpenSettings()); Menu("ChangeNameMenu", BeginRename); Menu("FirewallMenu", async () => { if (Dialog.Confirm(this, VM.L["Исключения брандмауэра…"], VM.L["Разрешить LinkLAN в брандмауэре Windows?"])) await Run("firewall"); }); Menu("AdminMenu", Admin); Menu("ExitMenu", async () => await Quit()); Menu("CreateMenu", () => Dialogs.Network(this, true)); Menu("JoinMenu", () => Dialogs.Network(this, false));
-        Menu("DocsMenu", Help); Menu("SupportMenu", () => Open("https://github.com/andluk87/linklan/issues")); Menu("UpdatesMenu", () => Open("https://github.com/andluk87/linklan/releases/latest")); Menu("AboutMenu", () => Dialog.Message(this, VM.L["О программе LinkLAN"], "LinkLAN " + VM.State.Version + "\nC# / WPF · Go / Wintun\nhttps://github.com/andluk87/linklan")); Menu("LogMenu", () => { string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "LinkLAN", "client.log"); if (File.Exists(path)) Open(path); else Dialog.Message(this, VM.L["Просмотреть журнал"], VM.L["Журнал пока пуст."]); });
+        Menu("DocsMenu", Help);
+        Menu("SupportMenu", () => Open(ProjectUrl + "/issues"));
+        Menu("UpdatesMenu", () => Open(ProjectUrl + "/releases/latest"));
+        Menu("AboutMenu", () => Dialogs.AboutWindow(this).ShowDialog());
+        Menu("LogMenu", () =>
+        {
+            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "LinkLAN", "client.log");
+            if (File.Exists(path)) Open(path);
+            else Dialog.Message(this, VM.L["Просмотреть журнал"], VM.L["Журнал пока пуст."]);
+        });
         Find<TextBlock>("ComputerNameText").MouseLeftButtonDown += (_, e) => { if (e.ClickCount == 2) { BeginRename(); e.Handled = true; } };
         Find<TextBox>("NameEditor").LostKeyboardFocus += async (_, _) => { if (VM.Renaming && !renamingBusy) await CommitRename(); };
         Tree.SelectedItemChanged += (_, e) => VM.SelectedNode = e.NewValue as NodeVM;
@@ -61,7 +70,8 @@ public sealed class MainShell
         }; Window.StateChanged += (_, _) => { if (Window.WindowState == WindowState.Minimized) Hide(); }; Window.SizeChanged += (_, _) => QueueSave(); Window.LocationChanged += (_, _) => QueueSave(); VM.ExpansionChanged += (_, _) => QueueSave();
         poll.Tick += async (_, _) => await Refresh(); save.Tick += async (_, _) => { save.Stop(); await SaveWindow(); }; SystemEvents.UserPreferenceChanged += ThemeChanged;
     }
-    void Help() => Open("https://github.com/andluk87/linklan#readme");
+    internal const string ProjectUrl = "https://github.com/andluk87/linklan";
+    void Help() => Open(ProjectUrl + "#readme");
 
     void Shortcut(object sender, KeyEventArgs e)
     {

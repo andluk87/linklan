@@ -112,7 +112,13 @@ public static class UiChecks
             var legacy = new Preferences { Window = new WindowPosition { Width = 571, Height = 480 } };
             Assert(LayoutPolicy.RestoreWidth(legacy) == 324 && LayoutPolicy.RestoreHeight(legacy) == 480, "legacy window migration changed");
             foreach (int saved in new[] { 250, 420 })
-                Assert(LayoutPolicy.RestoreWidth(new Preferences { Window = new WindowPosition { Width = saved }, WindowLayoutVersion = 1 }) == saved, "user resize was overwritten");
+            {
+                // Exercise the real Go settings validation against the in-memory preview profile.
+                await shell.Engine.Call("settings", new { window = new WindowPosition { Width = saved, Height = 350 } });
+                var preferences = (await shell.Engine.State()).Settings;
+                Assert(LayoutPolicy.RestoreWidth(preferences) == saved && LayoutPolicy.RestoreHeight(preferences) == 350,
+                    "user resize was overwritten");
+            }
             await ReviewDialogs(shell, path);
             await CompactReview(shell, path);
             await shell.Engine.Call("shutdown"); await Task.Delay(200); var clock = System.Diagnostics.Stopwatch.StartNew(); bool stopped = false; try { await shell.Engine.State().WaitAsync(TimeSpan.FromSeconds(3)); } catch (IOException) { stopped = true; }
@@ -144,11 +150,11 @@ public static class UiChecks
         {
             var row = (Grid)VisualTreeHelper.GetParent(ip);
             var column = row.ColumnDefinitions[Grid.GetColumn(ip)];
-            var name = row.Children.OfType<TextBlock>().Single(t => Grid.GetColumn(t) == 1);
+            var name = ById<TextBlock>(row, "PeerName");
             Assert(Near(row.ActualHeight, 20), "peer row height differs from reference");
             Assert(name.FontSize == 11 && ip.FontSize == 11 && name.FontFamily.Source == "Tahoma" && ip.FontFamily.Source == "Tahoma", "peer typography changed");
             Assert(ip.HorizontalAlignment == HorizontalAlignment.Left && !string.IsNullOrEmpty(column.SharedSizeGroup) &&
-                column.ActualWidth >= 84, "IP column is not shared or is too narrow");
+                column.MinWidth >= 85 && column.ActualWidth >= column.MinWidth - 1, "IP column is not shared or is too narrow");
             double x = ip.TranslatePoint(new Point(), shell.Tree).X;
             left ??= x;
             Assert(Near(x, left.Value), "IP addresses have different left edges");
@@ -202,7 +208,15 @@ public static class UiChecks
                 context.IsOpen = false;
             }
 
+            var about = Dialogs.AboutWindow(shell);
+            about.Show();
+            await Layout();
+            Save(Capture(about), Path.Combine(path, $"about-{theme}.png"));
+            about.Close();
+
             var settings = Dialogs.Settings(shell);
+            // Keep the runner's mouse position from highlighting an unrelated page.
+            ((FrameworkElement)settings.Content).IsHitTestVisible = false;
             settings.Show();
             await Layout();
             var nav = ById<ListBox>(settings, "SettingsNav");
@@ -265,7 +279,8 @@ public static class UiChecks
             Peers = [
             new(){Id="review-home",Name="and-home",Ip="10.32.0.2",Online=false},
             new(){Id="review-work",Name="and-work",Ip="10.32.0.3",Online=false},
-            new(){Id="review-active",Name="and-work",Ip="10.32.0.5",Online=true,Measured=true,Reachable=true,RttMs=25}]
+            new(){Id="review-active",Name="and-work",Ip="10.32.0.5",Online=true,Measured=true,Reachable=true,RttMs=25},
+            new(){Id="review-office",Name="office",Ip="10.32.0.6",Online=true,Measured=true,Reachable=true,RttMs=95}]
         };
         state.Networks = [network];
         state.ActiveNetworkId = network.Id;

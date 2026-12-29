@@ -28,7 +28,7 @@
           </Style>
         </Border.Style>
         <Grid>
-          <StackPanel x:Name="Wordmark" Margin="0,0,14,0" HorizontalAlignment="Center" Orientation="Horizontal"
+          <StackPanel x:Name="Wordmark" Margin="0,0,18,0" HorizontalAlignment="Center" Orientation="Horizontal"
                       VerticalAlignment="Center" IsHitTestVisible="False">
             <Image x:Name="BrandImage" Width="24" Height="24" Margin="0,0,5,0" RenderOptions.BitmapScalingMode="HighQuality"/>
             <!-- Keep the LinkLAN icon and lettering at every display scale. -->
@@ -55,7 +55,7 @@
           </LinearGradientBrush>
         </Border.OpacityMask>
       </Border>
-      <Menu x:Name="TopMenu" Grid.Row="1" Margin="11,0" VerticalAlignment="Center" HorizontalAlignment="Left">
+      <Menu x:Name="TopMenu" Grid.Row="1" Margin="11,0,11,2" VerticalAlignment="Center" HorizontalAlignment="Left">
         <MenuItem Header="{Binding L[Система]}">
           <MenuItem x:Name="ChangeNameMenu" Header="{Binding L[Изменить имя]}"/>
           <MenuItem x:Name="FirewallMenu" Header="{Binding L[Исключения брандмауэра]}"/>
@@ -89,8 +89,8 @@
                   AutomationProperties.AutomationId="PowerButton" ToolTip="{Binding Badge}"/>
           <Grid Grid.Column="2" VerticalAlignment="Center">
             <Grid.RowDefinitions>
-              <RowDefinition Height="22"/>
-              <RowDefinition Height="18"/>
+              <RowDefinition Height="20"/>
+              <RowDefinition Height="20"/>
               <RowDefinition Height="22"/>
             </Grid.RowDefinitions>
             <TextBlock x:Name="ComputerNameText" Text="{Binding ComputerName}" FontFamily="Tahoma" FontWeight="Bold"
@@ -116,7 +116,8 @@
                    TextWrapping="Wrap" Foreground="{DynamicResource Muted}" Margin="12,22" VerticalAlignment="Top"/>
       </Grid>
       <Path Grid.RowSpan="4" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,2,2"
-            Stroke="{DynamicResource Muted}" StrokeThickness="1" Opacity=".65" Data="M 0,7 L 7,0 M 4,7 L 7,4"
+            Stroke="{DynamicResource Muted}" StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+            SnapsToDevicePixels="False" Data="M 1,7 h .1 M 4,4 h .1 M 4,7 h .1 M 7,1 h .1 M 7,4 h .1 M 7,7 h .1"
             shell:WindowChrome.ResizeGripDirection="BottomRight" Cursor="SizeNWSE"/>
       <Border Grid.RowSpan="4" CornerRadius="8" BorderBrush="{DynamicResource Frame}" BorderThickness="1" IsHitTestVisible="False"/>
     </Grid>

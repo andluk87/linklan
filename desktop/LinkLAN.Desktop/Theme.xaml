@@ -268,11 +268,11 @@
           <Rectangle Canvas.Left="14" Canvas.Top="1" Width="2" Height="10"
                      Fill="{Binding Signal,Converter={StaticResource SignalColor},ConverterParameter=4}" AutomationProperties.AutomationId="SignalBar4"/>
         </Canvas>
-        <TextBlock Grid.Column="1" Text="{Binding Name}" FontFamily="Tahoma" FontSize="11" Margin="3,0,5,0"
+        <TextBlock Grid.Column="1" Text="{Binding Name}" FontFamily="Tahoma" FontSize="11" Margin="4,0,5,2"
                    TextTrimming="CharacterEllipsis" AutomationProperties.AutomationId="PeerName"/>
-        <TextBlock x:Name="PeerIp" Grid.Column="2" Text="{Binding Ip}" FontFamily="Tahoma" FontSize="11" HorizontalAlignment="Left"
+        <TextBlock x:Name="PeerIp" Grid.Column="2" Text="{Binding Ip}" FontFamily="Tahoma" FontSize="11" HorizontalAlignment="Left" Margin="0,0,0,2"
                    AutomationProperties.AutomationId="PeerIp"/>
-        <TextBlock Grid.Column="2" Text="{Binding AccessLabel}" Foreground="{DynamicResource Muted}" FontSize="11" HorizontalAlignment="Left"/>
+        <TextBlock Grid.Column="2" Text="{Binding AccessLabel}" Foreground="{DynamicResource Muted}" FontSize="11" HorizontalAlignment="Left" Margin="0,0,0,2"/>
       </Grid>
     </Grid>
     <HierarchicalDataTemplate.Triggers>
