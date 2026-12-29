@@ -33,6 +33,7 @@ public static class UiChecks
     {
         var vm = shell.VM;
         var peer = vm.Networks.Single(n => n.Id == vm.State.ActiveNetworkId).Children[1];
+        CheckViewer(shell, peer);
         var menu = shell.Context(peer).Items.OfType<MenuItem>().ToList();
         foreach (var label in new[] { "Пинг", "Общие папки", "Удалённый рабочий стол" })
             Assert(!menu.Single(m => Equals(m.Header, vm.L[label])).IsEnabled, "preview can start a real network action");
@@ -59,6 +60,42 @@ public static class UiChecks
         Assert(!CanConnect() && row.AccessLabel != "", "blocked network can connect");
         Change("blocked");
         Assert(!CanConnect() && !shell.Context(row).Items.OfType<MenuItem>().Last().IsEnabled, "blocked member can leave or connect");
+    }
+
+    static string BundledViewer => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+        "Radmin VPN", "Radmin.exe");
+
+    static void CheckViewer(MainShell shell, NodeVM peer)
+    {
+        string x86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        string x64 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        string standalone = Path.Combine(x64, "Radmin Viewer 3", "Radmin.exe");
+        string[] labels = ["Полное управление", "Только просмотр", "Передача файлов"];
+        var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        MenuItem[] Commands() => shell.Context(peer, files.Contains).Items.OfType<MenuItem>()
+            .Where(item => labels.Any(label => Equals(shell.VM.L[label], item.Header))).ToArray();
+
+        // Simulate each installation without writing to Program Files or starting Viewer.
+        Assert(Commands().Length == 0, "Viewer commands offered without an executable");
+        foreach (var root in new[] { x86, x64 })
+        foreach (string product in new[] { "Radmin Viewer 3", "Radmin VPN" })
+        {
+            string path = Path.Combine(root, product, "Radmin.exe");
+            files.Add(path);
+            Assert(MainShell.ViewerPath(files.Contains) == path, $"Viewer installation not detected in {path}");
+            var commands = Commands();
+            Assert(commands.Select(m => (string)m.Header).SequenceEqual(labels.Select(l => shell.VM.L[l])) &&
+                commands.All(m => !m.IsEnabled), "Viewer menu missing or executable in preview");
+            files.Clear();
+        }
+        files.UnionWith([BundledViewer, standalone]);
+        Assert(MainShell.ViewerPath(files.Contains) == standalone && Commands().Length == 3, "Viewer precedence or duplicate menu");
+        files.Remove(standalone);
+        Assert(MainShell.ViewerPath(files.Contains) == BundledViewer, "bundled Viewer fallback failed");
+        var actions = MainShell.ViewerActions("10.32.0.5").ToDictionary(a => a.Label, a => a.Arguments);
+        Assert(actions[labels[0]].SequenceEqual(["/connect:10.32.0.5"]) &&
+            actions[labels[1]].SequenceEqual(["/connect:10.32.0.5", "/noinput"]) &&
+            actions[labels[2]].SequenceEqual(["/connect:10.32.0.5", "/file"]), "Viewer mode or target changed");
     }
 
     public static async Task<int> Run(MainShell shell, string[] args)
@@ -123,7 +160,7 @@ public static class UiChecks
             await CompactReview(shell, path);
             await shell.Engine.Call("shutdown"); await Task.Delay(200); var clock = System.Diagnostics.Stopwatch.StartNew(); bool stopped = false; try { await shell.Engine.State().WaitAsync(TimeSpan.FromSeconds(3)); } catch (IOException) { stopped = true; }
             Assert(stopped && clock.Elapsed.TotalSeconds < 2, "worker exit left a pending UI request");
-            File.WriteAllText(Path.Combine(path, "wpf-check.json"), JsonSerializer.Serialize(new { passed = true, framework = "WPF", cases = results, duplicateNames = true, stableRows = true, enginePower = true }, new JsonSerializerOptions { WriteIndented = true })); return 0;
+            File.WriteAllText(Path.Combine(path, "wpf-check.json"), JsonSerializer.Serialize(new { passed = true, framework = "WPF", cases = results, duplicateNames = true, stableRows = true, enginePower = true, viewerMenu = true }, new JsonSerializerOptions { WriteIndented = true })); return 0;
         }
         catch (Exception e) { File.WriteAllText(Path.Combine(path, "wpf-check.json"), JsonSerializer.Serialize(new { passed = false, error = e.ToString(), cases = results }, new JsonSerializerOptions { WriteIndented = true })); return 1; }
     }
@@ -230,7 +267,7 @@ public static class UiChecks
             }
             foreach (var node in new[] { shell.VM.Networks[0], shell.VM.Networks[0].Children[0] })
             {
-                var context = shell.Context(node);
+                var context = shell.Context(node, _ => false);
                 context.PlacementTarget = shell.Tree;
                 context.IsOpen = true;
                 await Layout();
@@ -239,6 +276,15 @@ public static class UiChecks
                 Save(image, Path.Combine(path, $"{kind}-menu-{theme}.png"));
                 if (theme == "light") Save(image, Path.Combine(path, $"{kind}-menu.png"));
                 context.IsOpen = false;
+                if (!node.IsNetwork)
+                {
+                    var withViewer = shell.Context(node, file => file == BundledViewer);
+                    withViewer.PlacementTarget = shell.Tree;
+                    withViewer.IsOpen = true;
+                    await Layout();
+                    Save(Capture(withViewer), Path.Combine(path, $"peer-menu-viewer-{theme}.png"));
+                    withViewer.IsOpen = false;
+                }
             }
 
             await ReviewOptions(shell, path, theme);

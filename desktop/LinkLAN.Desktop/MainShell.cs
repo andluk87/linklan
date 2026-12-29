@@ -236,19 +236,30 @@ public sealed class MainShell
     internal static NodeVM? NodeAt(object source) =>
         Ancestor<TreeViewItem>(source as DependencyObject)?.DataContext as NodeVM;
 
-    static string? ViewerPath()
+    internal static string? ViewerPath(Func<string, bool> exists)
     {
-        foreach (var folder in new[] { Environment.SpecialFolder.ProgramFilesX86, Environment.SpecialFolder.ProgramFiles })
+        // Prefer a separately installed Viewer even if VPN bundles another copy.
+        // LinkLAN runs elevated, so never search PATH or user-writable shortcuts.
+        string[] roots = [Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+                          Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles)];
+        foreach (var product in new[] { "Radmin Viewer 3", "Radmin VPN" })
+        foreach (var root in roots)
         {
-            string root = Environment.GetFolderPath(folder);
             if (!Path.IsPathFullyQualified(root)) continue;
-            string file = Path.Combine(root, "Radmin Viewer 3", "Radmin.exe");
-            if (File.Exists(file)) return file;
+            string file = Path.Combine(root, product, "Radmin.exe");
+            if (exists(file)) return file;
         }
         return null;
     }
 
-    internal ContextMenu Context(NodeVM node)
+    internal static (string Label, string[] Arguments)[] ViewerActions(string ip) =>
+    [
+        ("Полное управление", ["/connect:" + ip]),
+        ("Только просмотр", ["/connect:" + ip, "/noinput"]),
+        ("Передача файлов", ["/connect:" + ip, "/file"])
+    ];
+
+    internal ContextMenu Context(NodeVM node, Func<string, bool>? viewerExists = null)
     {
         var menu = new ContextMenu();
         string id = node.NetworkId;
@@ -313,19 +324,15 @@ public sealed class MainShell
         Add(menu, "Пинг", () => { if (Active()) Launch("ping.exe", "-t", "-S", node.Network.Ip, ip); }, Active());
         Add(menu, "Общие папки", () => { if (Active()) Open("\\\\" + ip); }, Active());
         menu.Items.Add(new Separator());
-        // Offer Viewer actions only when the optional standalone client is installed.
-        if (ViewerPath() is string viewer)
+        if (ViewerPath(viewerExists ?? File.Exists) is string viewer)
         {
-            void ViewerAction(string label, params string[] mode)
+            foreach (var (label, arguments) in ViewerActions(ip))
             {
                 Add(menu, label, () =>
                 {
-                    if (Active() && File.Exists(viewer)) Launch(viewer, ["/connect:" + ip, .. mode]);
+                    if (Active() && File.Exists(viewer)) Launch(viewer, arguments);
                 }, Active());
             }
-            ViewerAction("Полное управление");
-            ViewerAction("Только просмотр", "/view");
-            ViewerAction("Передача файлов", "/file");
         }
         Add(menu, "Удалённый рабочий стол", () => { if (Active()) Launch("mstsc.exe", "/v:" + ip); }, Active());
         menu.Items.Add(new Separator());
