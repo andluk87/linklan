@@ -43,6 +43,7 @@ if(Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue){throw 'A
 Run-Client @('--ui-check','--validation-dir',('"'+$validation+'"')) 180000
 $report=Get-Content (Join-Path $validation 'wpf-check.json') -Raw|ConvertFrom-Json
 if(-not $report.passed -or $report.cases.Count -ne 40){throw 'WPF layout matrix failed'}
+if(-not ($report.mouseActions -and $report.viewerMenu -and $report.viewerPorts)){throw 'Mouse or Viewer checks missing'}
 foreach($width in 250,324,440,600){
  $height=if($width -eq 250){350}else{434}
  if(@($report.cases | Where-Object { $_.width -eq $width -and $_.height -eq $height -and $_.passed }).Count -ne 10){throw "Missing WPF cases for width $width"}

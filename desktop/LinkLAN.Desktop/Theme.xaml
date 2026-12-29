@@ -326,25 +326,27 @@
         <ControlTemplate TargetType="TreeViewItem">
           <Border x:Name="Card" Background="{DynamicResource Panel}" CornerRadius="6" Margin="0,8,0,0" Padding="0,4">
             <StackPanel>
-              <Border x:Name="Highlight" CornerRadius="10" Margin="4,0" Background="Transparent">
-                <Grid>
-                  <Grid.ColumnDefinitions>
-                    <ColumnDefinition x:Name="Indent" Width="23"/>
-                    <ColumnDefinition Width="*"/>
-                  </Grid.ColumnDefinitions>
-                  <ToggleButton x:Name="Expand" Style="{StaticResource ExpandButton}" HorizontalAlignment="Left"
-                                IsChecked="{Binding IsExpanded,RelativeSource={RelativeSource TemplatedParent},Mode=TwoWay}"
-                                AutomationProperties.Name="{Binding Owner.L[Свернуть / развернуть]}"/>
-                  <ContentPresenter Grid.Column="1" ContentSource="Header" HorizontalAlignment="Stretch"/>
-                </Grid>
-              </Border>
+              <Grid x:Name="PART_Header" Background="Transparent">
+                <Border x:Name="Highlight" CornerRadius="10" Margin="4,0" Background="Transparent">
+                  <Grid>
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition x:Name="Indent" Width="23"/>
+                      <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <ToggleButton x:Name="Expand" Style="{StaticResource ExpandButton}" HorizontalAlignment="Left"
+                                  IsChecked="{Binding IsExpanded,RelativeSource={RelativeSource TemplatedParent},Mode=TwoWay}"
+                                  AutomationProperties.Name="{Binding Owner.L[Свернуть / развернуть]}"/>
+                    <ContentPresenter Grid.Column="1" ContentSource="Header" HorizontalAlignment="Stretch"/>
+                  </Grid>
+                </Border>
+              </Grid>
               <ItemsPresenter x:Name="Children" Margin="0,4,0,0"/>
             </StackPanel>
           </Border>
           <ControlTemplate.Triggers>
             <Trigger Property="IsExpanded" Value="False"><Setter TargetName="Children" Property="Visibility" Value="Collapsed"/></Trigger>
             <Trigger Property="HasItems" Value="False"><Setter TargetName="Children" Property="Visibility" Value="Collapsed"/></Trigger>
-            <Trigger SourceName="Highlight" Property="IsMouseOver" Value="True">
+            <Trigger SourceName="PART_Header" Property="IsMouseOver" Value="True">
               <Setter TargetName="Highlight" Property="Background" Value="{DynamicResource Hover}"/>
             </Trigger>
             <Trigger Property="IsSelected" Value="True">

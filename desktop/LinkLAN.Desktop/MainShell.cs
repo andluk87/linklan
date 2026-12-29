@@ -40,10 +40,11 @@ public sealed class MainShell
         Find<TextBlock>("ComputerNameText").MouseLeftButtonDown += (_, e) => { if (e.ClickCount == 2) { BeginRename(); e.Handled = true; } };
         Find<TextBox>("NameEditor").LostKeyboardFocus += async (_, _) => { if (VM.Renaming && !renamingBusy) await CommitRename(); };
         Tree.SelectedItemChanged += (_, e) => VM.SelectedNode = e.NewValue as NodeVM;
-        Tree.PreviewMouseRightButtonDown += (_, e) =>
+        Tree.PreviewMouseDown += (_, e) =>
         {
-            var item = Ancestor<TreeViewItem>(e.OriginalSource as DependencyObject);
-            if (item != null) item.IsSelected = true;
+            var press = PressTreeRow(e.OriginalSource, e.ChangedButton, e.ClickCount);
+            if (press.Handled) e.Handled = true;
+            if (press.Activate is { } node) PeerDoubleClick(node);
         };
         Tree.ContextMenu = new ContextMenu();
         Tree.ContextMenuOpening += (_, e) =>
@@ -51,14 +52,6 @@ public sealed class MainShell
             var node = e.CursorLeft == -1 ? VM.SelectedNode : NodeAt(e.OriginalSource);
             if (node == null) { e.Handled = true; return; }
             Tree.ContextMenu = Context(node);
-        };
-        Tree.MouseDoubleClick += (_, e) =>
-        {
-            if (e.ChangedButton == MouseButton.Left && NodeAt(e.OriginalSource) is { IsNetwork: false } node)
-            {
-                e.Handled = true;
-                Dialogs.Properties(this, node);
-            }
         };
         Window.PreviewKeyDown += Shortcut;
         Window.Closing += (_, e) =>
@@ -233,8 +226,46 @@ public sealed class MainShell
     public void Open(string value) { try { Process.Start(new ProcessStartInfo(value) { UseShellExecute = true }); } catch (Exception e) { Dialog.Message(this, VM.L["Ошибка"], e.Message); } }
     public void Launch(string exe, params string[] values) { try { var start = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), exe)) { UseShellExecute = true }; foreach (var value in values) start.ArgumentList.Add(value); Process.Start(start); } catch (Exception e) { Dialog.Message(this, VM.L["Ошибка"], e.Message); } }
     ContextMenu TrayMenu() { var menu = new ContextMenu(); Add(menu, "Открыть LinkLAN", Restore); Add(menu, "Настройки…", () => { Restore(); OpenSettings(); }); Add(menu, VM.State.Wanted ? "Отключиться" : "Подключиться", async () => await Power()); menu.Items.Add(new Separator()); Add(menu, "Выход", async () => await Quit()); return menu; }
-    internal static NodeVM? NodeAt(object source) =>
-        Ancestor<TreeViewItem>(source as DependencyObject)?.DataContext as NodeVM;
+    // The card also contains child rows and padding. Only its header is a target.
+    static TreeViewItem? RowAt(object source)
+    {
+        var element = source as DependencyObject;
+        while (element != null && element is not TreeViewItem)
+        {
+            if (element is FrameworkElement { Name: "PART_Header", TemplatedParent: TreeViewItem row }) return row;
+            element = element is Visual ? VisualTreeHelper.GetParent(element) : LogicalTreeHelper.GetParent(element);
+        }
+        return null;
+    }
+
+    internal static NodeVM? NodeAt(object source) => RowAt(source)?.DataContext as NodeVM;
+
+    NodeVM? lastPress;
+    internal (bool Handled, NodeVM? Activate) PressTreeRow(object source, MouseButton button, int clicks)
+    {
+        var previous = lastPress;
+        lastPress = null;
+        if (button is not (MouseButton.Left or MouseButton.Right)) return default;
+        var row = RowAt(source);
+        if (row?.DataContext is not NodeVM node || !row.IsEnabled)
+            return (button == MouseButton.Left && Ancestor<TreeViewItem>(source as DependencyObject) != null, null);
+
+        row.Focus();
+        row.SetCurrentValue(TreeViewItem.IsSelectedProperty, true);
+        if (button == MouseButton.Right) return default; // Keep native context-menu handling.
+
+        // ClickCount is based on time and position. A different row may now be under the cursor.
+        if (clicks == 2 && previous == node) return (true, node.IsNetwork ? null : node);
+        if (clicks == 1) lastPress = node;
+        if (node.IsNetwork)
+        {
+            // The arrow has its own two-way binding and handles the release itself.
+            if (Ancestor<System.Windows.Controls.Primitives.ToggleButton>(source as DependencyObject) != null)
+                return default;
+            node.Expanded = !node.Expanded;
+        }
+        return (true, null);
+    }
 
     internal static string? ViewerPath(Func<string, bool> exists)
     {
@@ -252,12 +283,68 @@ public sealed class MainShell
         return null;
     }
 
-    internal static (string Label, string[] Arguments)[] ViewerActions(string ip) =>
-    [
-        ("Полное управление", ["/connect:" + ip]),
-        ("Только просмотр", ["/connect:" + ip, "/noinput"]),
-        ("Передача файлов", ["/connect:" + ip, "/file"])
-    ];
+    internal readonly record struct ViewerMode(string Label, string? Switch = null)
+    {
+        internal string[] Arguments(string ip, int port)
+        {
+            if (port is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(port));
+            string target = "/connect:" + ip + (port == ViewerPort.Standard ? "" : ":" + port);
+            return Switch == null ? [target] : [target, Switch];
+        }
+    }
+
+    internal static readonly ViewerMode FullControl = new("Полное управление");
+    internal static readonly ViewerMode[] ViewerModes =
+        [FullControl, new("Только просмотр", "/noinput"), new("Передача файлов", "/file")];
+
+    internal static bool ActivePeer(MainVM vm, NodeVM node, string ip, bool preview) =>
+        !preview && vm.Connected && vm.State.ActiveNetworkId == node.NetworkId && node.Network.CanConnect &&
+        node.Peer?.Status == "approved" && node.Ip == ip &&
+        System.Net.IPAddress.TryParse(ip, out var address) &&
+        address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && address.ToString() == ip &&
+        vm.Networks.Any(n => n.Id == node.NetworkId && n.Children.Contains(node));
+
+    void PeerDoubleClick(NodeVM node)
+    {
+        if (ActivePeer(VM, node, node.Ip, Preview) && ViewerPath(File.Exists) is string viewer)
+            _ = StartViewer(node, node.Ip, viewer, FullControl);
+        else Dialogs.Properties(this, node);
+    }
+
+    internal static string? UniqueViewerName(NodeVM node)
+    {
+        string name = node.Name.Trim();
+        return name.Length > 0 && node.Network.Peers.Count(p =>
+            string.Equals(p.Name.Trim(), name, StringComparison.OrdinalIgnoreCase)) == 1 ? name : null;
+    }
+
+    internal Task<ViewerPort> LookupViewerPort(NodeVM node, bool automatic = false)
+    {
+        if (Preview) return Task.FromResult(ViewerPort.Default);
+        string book = VM.Settings.ViewerBook, ip = node.Ip;
+        string? name = UniqueViewerName(node);
+        int manual = automatic ? 0 : node.Peer?.ViewerPort ?? 0;
+        return Task.Run(() => ViewerBook.Lookup(book, ip, name, manual));
+    }
+
+    async Task StartViewer(NodeVM node, string ip, string viewer, ViewerMode mode)
+    {
+        if (!ActivePeer(VM, node, ip, Preview)) return;
+        var settings = VM.Settings;
+        var name = UniqueViewerName(node);
+        var manual = node.Peer?.ViewerPort;
+        var port = await LookupViewerPort(node);
+        // A refresh can remove or reassign a peer while the book is being read.
+        if (Exiting || !ActivePeer(VM, node, ip, Preview) || VM.Settings.Server != settings.Server ||
+            VM.Settings.ViewerBook != settings.ViewerBook || node.Peer?.ViewerPort != manual ||
+            name != UniqueViewerName(node) || !File.Exists(viewer)) return;
+        if (port.Source == PortSource.Conflict)
+        {
+            Dialogs.Properties(this, node);
+            return;
+        }
+        Launch(viewer, mode.Arguments(ip, port.Port));
+    }
 
     internal ContextMenu Context(NodeVM node, Func<string, bool>? viewerExists = null)
     {
@@ -271,6 +358,7 @@ public sealed class MainShell
                 Add(menu, "Отключиться", async () => await Run("disconnect"));
             else
                 Add(menu, "Подключиться", async () => await Run("connect", new { networkId = id }), node.Network.CanConnect);
+            Add(menu, node.Expanded ? "Свернуть сеть" : "Развернуть сеть", () => node.Expanded = !node.Expanded);
             Add(menu, "Копировать имя", () => Copy(node.Name));
             Add(menu, "Свойства", () => Dialog.Message(this, l["Свойства"] + ": " + node.Name,
                 l["Имя сети"] + ": " + node.Name + "\nID: " + id + "\n" + l["Подсеть"] + ": " + node.Network.Subnet +
@@ -316,8 +404,7 @@ public sealed class MainShell
         bool hasIp = System.Net.IPAddress.TryParse(node.Ip, out var address) &&
             address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork;
         string ip = address?.ToString() ?? "";
-        bool Active() => !Preview && VM.Connected && VM.State.ActiveNetworkId == id && hasIp && node.Network.CanConnect && node.Peer?.Status == "approved" &&
-            node.Ip == ip && VM.Networks.Any(n => n.Id == id && n.Children.Contains(node));
+        bool Active() => ActivePeer(VM, node, ip, Preview);
         Add(menu, "Копировать IP-адрес", () => Copy(node.Ip), hasIp);
         Add(menu, "Копировать имя", () => Copy(node.Name));
         menu.Items.Add(new Separator());
@@ -326,12 +413,10 @@ public sealed class MainShell
         menu.Items.Add(new Separator());
         if (ViewerPath(viewerExists ?? File.Exists) is string viewer)
         {
-            foreach (var (label, arguments) in ViewerActions(ip))
+            foreach (var mode in ViewerModes)
             {
-                Add(menu, label, () =>
-                {
-                    if (Active() && File.Exists(viewer)) Launch(viewer, arguments);
-                }, Active());
+                var item = Add(menu, mode.Label, async () => await StartViewer(node, ip, viewer, mode), Active());
+                if (mode == FullControl) item.FontWeight = FontWeights.Bold;
             }
         }
         Add(menu, "Удалённый рабочий стол", () => { if (Active()) Launch("mstsc.exe", "/v:" + ip); }, Active());
@@ -357,7 +442,7 @@ public sealed class MainShell
         }
         return menu;
     }
-    void Add(ContextMenu menu, string label, Action action, bool enabled = true) { var item = new MenuItem { Header = VM.L[label], IsEnabled = enabled }; item.Click += (_, _) => action(); menu.Items.Add(item); }
+    MenuItem Add(ContextMenu menu, string label, Action action, bool enabled = true) { var item = new MenuItem { Header = VM.L[label], IsEnabled = enabled }; item.Click += (_, _) => action(); menu.Items.Add(item); return item; }
     void QueueSave() { if (!ready || Exiting || Preview) return; save.Stop(); save.Start(); }
     public async Task SaveWindow() { if (!ready || Preview || saving) return; saving = true; try { var r = Window.WindowState == WindowState.Normal ? new Rect(Window.Left, Window.Top, Window.Width, Window.Height) : Window.RestoreBounds; if (!double.IsNaN(r.X) && r.Width >= LayoutPolicy.MinimumWidth && r.Height >= LayoutPolicy.MinimumHeight) await Engine.Call("settings", new { window = new WindowPosition { X = (int)r.X, Y = (int)r.Y, Width = (int)r.Width, Height = (int)r.Height, Positioned = true }, expanded = VM.Expanded }); } catch (Exception e) { Program.Log(e); } finally { saving = false; } }
     static T? Ancestor<T>(DependencyObject? element) where T : DependencyObject { while (element != null) { if (element is T value) return value; element = element is Visual ? VisualTreeHelper.GetParent(element) : LogicalTreeHelper.GetParent(element); } return null; }

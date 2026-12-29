@@ -11,6 +11,7 @@ public class WindowPosition { public int X { get; set; } public int Y { get; set
 public class Preferences
 {
     public string Server { get; set; } = ""; public string DeviceName { get; set; } = ""; public string Theme { get; set; } = "light"; public string Language { get; set; } = "ru";
+    public string ViewerBook { get; set; } = "";
     public bool CheckUpdates { get; set; }
     public string ProxyHost { get; set; } = "";
     public string ProxyUser { get; set; } = "";
@@ -22,7 +23,7 @@ public class Preferences
     public int WindowLayoutVersion { get; set; }
     public Dictionary<string, bool>? Expanded { get; set; }
 }
-public class PeerInfo { public string Id { get; set; } = ""; public string UserId { get; set; } = ""; public string Name { get; set; } = ""; public string Ip { get; set; } = ""; public bool Online { get; set; } public string Status { get; set; } = ""; public string Route { get; set; } = ""; public bool Measured { get; set; } public bool Reachable { get; set; } public long? RttMs { get; set; } public string Fingerprint { get; set; } = ""; }
+public class PeerInfo { public int ViewerPort { get; set; } public string Id { get; set; } = ""; public string UserId { get; set; } = ""; public string Name { get; set; } = ""; public string Ip { get; set; } = ""; public bool Online { get; set; } public string Status { get; set; } = ""; public string Route { get; set; } = ""; public bool Measured { get; set; } public bool Reachable { get; set; } public long? RttMs { get; set; } public string Fingerprint { get; set; } = ""; }
 public class NetworkInfo
 {
     public string Id { get; set; } = "";
@@ -71,8 +72,13 @@ public sealed class NodeVM : Observable
     public ObservableCollection<NodeVM> Children { get; } = [];
     public NetworkInfo Network { get; private set; }
     public PeerInfo? Peer { get; private set; }
-    bool expanded = true, selected;
-    public bool Expanded { get => expanded; set { if (Set(ref expanded, value)) Owner.ExpandedChanged(NetworkId, value); } }
+    bool expanded, selected;
+    public bool Expanded
+    {
+        get => expanded;
+        // WPF can toggle IsExpanded even on a leaf. Only the network owns its saved state.
+        set { if (IsNetwork && Set(ref expanded, value)) Owner.ExpandedChanged(NetworkId, value); }
+    }
     public bool Selected { get => selected; set => Set(ref selected, value); }
     public string Name => IsNetwork ? Network.Name : Peer?.Name ?? "";
     public string AccessLabel => IsNetwork ? Network.AccessLabel(Owner.L) : Peer?.Status == "pending" ? Owner.L["Заявка"] : "";

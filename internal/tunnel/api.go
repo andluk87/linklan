@@ -22,10 +22,11 @@ import (
 )
 
 type Profile struct {
-	DeviceID   string            `json:"device_id"`
-	PrivateKey string            `json:"private_key"`
-	Refresh    string            `json:"refresh_token"`
-	PeerKeys   map[string]string `json:"peer_keys"`
+	DeviceID    string            `json:"device_id"`
+	PrivateKey  string            `json:"private_key"`
+	Refresh     string            `json:"refresh_token"`
+	PeerKeys    map[string]string `json:"peer_keys"`
+	ViewerPorts map[string]uint16 `json:"viewer_ports,omitempty"`
 }
 type WindowState struct {
 	X, Y, Width, Height int
@@ -35,6 +36,7 @@ type WindowState struct {
 type Config struct {
 	Proxy                                    ProxyConfig
 	CheckUpdates                             bool
+	ViewerBook                               string
 	Server, Email, DeviceName                string
 	Theme                                    string
 	Language                                 string
@@ -243,15 +245,33 @@ func (a *API) deviceAccess(ctx context.Context, name string) error {
 	a.access, a.expires, a.User = access.Access, time.Now().Add(13*time.Minute), access.User
 	return nil
 }
-func (a *API) Profile() Profile { c := a.store.Snapshot(); return c.Profiles[a.profileKey] }
+func (a *API) Profile() Profile   { c := a.store.Snapshot(); return c.Profiles[a.profileKey] }
+func (a *API) ProfileKey() string { return a.profileKey }
 func (a *API) putProfile(f func(*Profile)) error {
-	return a.store.Update(func(c *Config) {
+	return a.store.updateProfile(a.profileKey, f)
+}
+func (s *Store) updateProfile(key string, f func(*Profile)) error {
+	return s.Update(func(c *Config) {
 		if c.Profiles == nil {
 			c.Profiles = map[string]Profile{}
 		}
-		p := c.Profiles[a.profileKey]
+		p := c.Profiles[key]
 		f(&p)
-		c.Profiles[a.profileKey] = p
+		c.Profiles[key] = p
+	})
+}
+
+// SetViewerPort changes a local preference without contacting the server.
+func (s *Store) SetViewerPort(profile, peer string, port uint16) error {
+	return s.updateProfile(profile, func(p *Profile) {
+		if port == 0 {
+			delete(p.ViewerPorts, peer)
+			return
+		}
+		if p.ViewerPorts == nil {
+			p.ViewerPorts = make(map[string]uint16)
+		}
+		p.ViewerPorts[peer] = port
 	})
 }
 func (a *API) raw(ctx context.Context, method, path, token string, body, out any) error {

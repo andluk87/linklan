@@ -6,6 +6,7 @@ import "linklan/internal/tunnel"
 
 type Settings struct {
 	CheckUpdates        bool               `json:"checkUpdates"`
+	ViewerBook          string             `json:"viewerBook"`
 	ProxyHost           string             `json:"proxyHost"`
 	ProxyPort           int                `json:"proxyPort"`
 	ProxyUser           string             `json:"proxyUser"`
@@ -38,6 +39,7 @@ type Peer struct {
 	Reachable   bool   `json:"reachable"`
 	RTT         *int64 `json:"rttMs"`
 	Fingerprint string `json:"fingerprint"`
+	ViewerPort  int    `json:"viewerPort,omitempty"`
 }
 type Network struct {
 	ID          string `json:"id"`
@@ -72,6 +74,7 @@ type State struct {
 }
 type Preferences struct {
 	CheckUpdates  *bool               `json:"checkUpdates"`
+	ViewerBook    *string             `json:"viewerBook"`
 	Theme         *string             `json:"theme"`
 	Language      *string             `json:"language"`
 	AutoConnect   *bool               `json:"autoConnect"`
@@ -92,6 +95,7 @@ func option(v *bool, otherwise bool) bool {
 }
 func publicSettings(c tunnel.Config) Settings {
 	return Settings{
+		ViewerBook:   c.ViewerBook,
 		CheckUpdates: c.CheckUpdates, ProxyHost: c.Proxy.Host, ProxyPort: c.Proxy.Port, ProxyUser: c.Proxy.User, ProxyPasswordSaved: c.Proxy.Password != "",
 		Server: c.Server, DeviceName: c.DeviceName, Theme: c.Theme, Language: c.Language, AutoConnect: c.AutoConnect,
 		StartAtLogon: option(c.StartAtLogon, true), StartInTray: option(c.StartInTray, true), NotifyDesktop: option(c.NotifyDesktop, true), NotifySound: option(c.NotifySound, true),

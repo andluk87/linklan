@@ -289,6 +289,7 @@ public static class Dialogs
                     Toggle("Запускать свёрнутым в трей", p.StartInTray, v => new { startInTray = v });
                     Toggle("Проверять обновления на GitHub", p.CheckUpdates, v => new { checkUpdates = v });
                     ActionButton("Прокси-сервер…").Click += (_, _) => ClientOptions.ProxyWindow(shell, d.Window).ShowDialog();
+                    ActionButton("Адресная книга Radmin…").Click += (_, _) => ViewerOptions.BookWindow(shell, d.Window).ShowDialog();
                     break;
                 case 3:
                     Toggle("Уведомления на рабочем столе", p.NotifyDesktop, v => new { notifyDesktop = v });
@@ -802,6 +803,8 @@ public static class Dialogs
         Row(connection, "Тип соединения", node.Peer?.Route ?? "", 99);
         Row(connection, "Задержка", node.Peer is { Measured: true, Reachable: true, RttMs: long ms }
             ? (ms < 1 ? "<1" : ms.ToString()) + " ms" : "—", 99);
+        if (node.Peer?.Status == "approved" && node.Network.CanConnect)
+            ViewerOptions.AddPort(shell, d, Section("Radmin Viewer"), node);
         return d.Window;
     }
 }

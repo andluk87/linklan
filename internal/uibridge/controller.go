@@ -80,6 +80,7 @@ func (c *Controller) note(s string) { c.mu.Lock(); c.message = s; c.revision++; 
 func (c *Controller) State() State {
 	c.mu.Lock()
 	cfg := c.store.Snapshot()
+	ports := cfg.Profiles[c.viewerProfileKey()].ViewerPorts
 	views := c.views
 	e := c.engine
 	state := State{Version: model.Version, Revision: c.revision, Settings: publicSettings(cfg), APIReady: c.api != nil, Busy: c.busy, Connected: e != nil, Wanted: c.wanted, Reconnecting: c.reconnecting, Error: c.lastError, Message: c.message, ActiveNetworkID: c.activeID, UserID: c.userID, DeviceID: c.deviceID, Networks: []Network{}}
@@ -126,7 +127,11 @@ func (c *Controller) State() State {
 			if n.ID != state.ActiveNetworkID {
 				route = ""
 			}
-			out.Peers = append(out.Peers, Peer{p.ID, p.UserID, p.Name, p.IP, p.Online, p.Status, route, x.Measured, x.Reachable, rtt, fingerprint})
+			var port int
+			if viewerAllowed(n, p) {
+				port = int(ports[p.ID])
+			}
+			out.Peers = append(out.Peers, Peer{p.ID, p.UserID, p.Name, p.IP, p.Online, p.Status, route, x.Measured, x.Reachable, rtt, fingerprint, port})
 		}
 		state.Networks = append(state.Networks, out)
 	}
@@ -466,6 +471,9 @@ func (c *Controller) probe() {
 	}()
 }
 func (c *Controller) preferences(p Preferences) error {
+	if p.ViewerBook != nil && !validViewerBook(*p.ViewerBook) {
+		return fmt.Errorf("Укажите локальный путь к файлу адресной книги .rpb")
+	}
 	if p.Theme != nil && *p.Theme != "light" && *p.Theme != "dark" && *p.Theme != "auto" {
 		return fmt.Errorf("Некорректная тема")
 	}
@@ -483,6 +491,9 @@ func (c *Controller) preferences(p Preferences) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e := c.store.Update(func(cfg *tunnel.Config) {
+		if p.ViewerBook != nil {
+			cfg.ViewerBook = *p.ViewerBook
+		}
 		if p.CheckUpdates != nil {
 			cfg.CheckUpdates = *p.CheckUpdates
 		}
@@ -553,6 +564,11 @@ func (c *Controller) Handle(method string, raw json.RawMessage) (any, error) {
 		return c.latestRelease()
 	case "proxy":
 		return c.changeProxy(raw)
+	case "viewer-port":
+		if e := c.changeViewerPort(raw); e != nil {
+			return nil, e
+		}
+		return c.State(), nil
 	case "games":
 		return c.games(b.Query)
 	case "state":

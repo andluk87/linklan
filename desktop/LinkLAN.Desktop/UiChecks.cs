@@ -92,7 +92,17 @@ public static class UiChecks
         Assert(MainShell.ViewerPath(files.Contains) == standalone && Commands().Length == 3, "Viewer precedence or duplicate menu");
         files.Remove(standalone);
         Assert(MainShell.ViewerPath(files.Contains) == BundledViewer, "bundled Viewer fallback failed");
-        var actions = MainShell.ViewerActions("10.32.0.5").ToDictionary(a => a.Label, a => a.Arguments);
+        Assert(Commands()[0].FontWeight == FontWeights.Bold && MainShell.FullControl.Label == labels[0],
+            "default action is not marked as full control");
+        Assert(MainShell.UniqueViewerName(peer) == null, "duplicate names could select the wrong port");
+        Assert(MainShell.ActivePeer(shell.VM, peer, peer.Ip, false) &&
+            !MainShell.ActivePeer(shell.VM, peer, peer.Ip, true) &&
+            !MainShell.ActivePeer(shell.VM, peer, "10.0.0.99", false), "viewer target guards failed");
+        var actions = MainShell.ViewerModes.ToDictionary(a => a.Label, a => a.Arguments("10.32.0.5", 4899));
+        var custom = MainShell.ViewerModes.ToDictionary(a => a.Label, a => a.Arguments("10.32.0.5", 5901));
+        Assert(custom[labels[0]].SequenceEqual(["/connect:10.32.0.5:5901"]) &&
+            custom[labels[1]].SequenceEqual(["/connect:10.32.0.5:5901", "/noinput"]) &&
+            custom[labels[2]].SequenceEqual(["/connect:10.32.0.5:5901", "/file"]), "custom Viewer port lost");
         Assert(actions[labels[0]].SequenceEqual(["/connect:10.32.0.5"]) &&
             actions[labels[1]].SequenceEqual(["/connect:10.32.0.5", "/noinput"]) &&
             actions[labels[2]].SequenceEqual(["/connect:10.32.0.5", "/file"]), "Viewer mode or target changed");
@@ -105,6 +115,8 @@ public static class UiChecks
             CheckBridgeArguments();
             shell.Window.Show(); await Layout(); Assert(shell.VM.Networks.Count == 50, "large fixture missing"); var first = shell.VM.Networks[0].Children[0]; Assert(shell.VM.Networks[0].Children[1].Name == shell.VM.Networks[0].Children[2].Name, "duplicate-name fixture missing");
             CheckNetworkActions(shell);
+            MouseChecks.Run(shell);
+            ViewerBookChecks.Run();
             Assert(Near(shell.Window.ActualWidth, 324) && Near(shell.Window.ActualHeight, 434), "unexpected initial window size");
             Assert(shell.Window.MinWidth == 250 && shell.Window.MinHeight == 350, "unexpected minimum window size");
             var root = (FrameworkElement)shell.Window.Content;
@@ -143,7 +155,25 @@ public static class UiChecks
             shell.BeginRename(); await Layout(); shell.VM.RenameDraft = ""; await shell.CommitRename(); Assert(shell.VM.Renaming && shell.VM.ComputerName == originalName, "empty name saved");
             shell.VM.RenameDraft = "Renamed preview"; bool connectedBefore = shell.VM.Connected; await shell.CommitRename(); Assert(!shell.VM.Renaming && shell.VM.ComputerName == "Renamed preview" && shell.VM.Connected == connectedBefore, "rename interrupted connection");
             shell.BeginRename(); await Layout(); Save(Capture(shell.Window), Path.Combine(path, "inline-rename.png")); shell.CancelRename();
-            var properties = Dialogs.PropertiesWindow(shell, first); properties.Show(); await Layout(); Assert(Descendants<GroupBox>(properties).Count() == 3, "properties sections missing"); Save(Capture(properties), Path.Combine(path, "properties.png")); properties.Close();
+            var properties = Dialogs.PropertiesWindow(shell, first);
+            properties.Show();
+            await Layout();
+            Assert(Descendants<GroupBox>(properties).Count() == 4, "properties sections missing");
+            var port = ById<TextBox>(properties, "ViewerPort");
+            var hint = ById<TextBlock>(properties, "ViewerPortHint");
+            Assert(port.Text == "" && hint.Text.Contains("4899"), "preview read a real address book");
+            Save(Capture(properties), Path.Combine(path, "properties.png"));
+            port.Text = "65536";
+            Assert(!ById<Button>(properties, "SaveViewerPort").IsEnabled, "invalid port could be saved");
+            properties.Close();
+            var peer = shell.VM.Networks[0].Children[1];
+            foreach (int number in new[] { 5901, 0 })
+            {
+                await shell.Engine.Call("viewer-port", new { networkId = peer.NetworkId, peerId = peer.Id, port = number });
+                await shell.Refresh();
+                Assert(peer.Peer?.ViewerPort == number && shell.VM.Networks[0].Children[2].Peer?.ViewerPort == 0,
+                    "viewer port not preserved per device");
+            }
             var tooltip = new ToolTip { Content = first.Tip, PlacementTarget = shell.Tree, IsOpen = true }; await Layout(); Save(Capture(tooltip), Path.Combine(path, "tooltip.png")); tooltip.IsOpen = false;
             ((FrameworkElement)shell.Window.Content).LayoutTransform = Transform.Identity; shell.Window.Width = 540; shell.Window.Height = 600; await shell.Patch(new { language = "en", theme = "light" }); Assert(shell.VM.L["Система"] == "System", "language did not apply"); Assert(ReferenceEquals(first, shell.VM.Networks[0].Children[0]), "refresh recreated peer rows"); await shell.Engine.Call("disconnect"); await shell.Refresh(); Assert(!shell.VM.Connected, "power off did not reach engine"); await shell.Engine.Call("connect", new { networkId = "preview-1" }); await shell.Refresh(); Assert(shell.VM.Connected, "power on did not reach engine"); await shell.Patch(new { language = "ru", theme = "light" });
             var legacy = new Preferences { Window = new WindowPosition { Width = 571, Height = 480 } };
@@ -160,7 +190,7 @@ public static class UiChecks
             await CompactReview(shell, path);
             await shell.Engine.Call("shutdown"); await Task.Delay(200); var clock = System.Diagnostics.Stopwatch.StartNew(); bool stopped = false; try { await shell.Engine.State().WaitAsync(TimeSpan.FromSeconds(3)); } catch (IOException) { stopped = true; }
             Assert(stopped && clock.Elapsed.TotalSeconds < 2, "worker exit left a pending UI request");
-            File.WriteAllText(Path.Combine(path, "wpf-check.json"), JsonSerializer.Serialize(new { passed = true, framework = "WPF", cases = results, duplicateNames = true, stableRows = true, enginePower = true, viewerMenu = true }, new JsonSerializerOptions { WriteIndented = true })); return 0;
+            File.WriteAllText(Path.Combine(path, "wpf-check.json"), JsonSerializer.Serialize(new { passed = true, framework = "WPF", cases = results, duplicateNames = true, stableRows = true, enginePower = true, viewerMenu = true, viewerPorts = true, mouseActions = true }, new JsonSerializerOptions { WriteIndented = true })); return 0;
         }
         catch (Exception e) { File.WriteAllText(Path.Combine(path, "wpf-check.json"), JsonSerializer.Serialize(new { passed = false, error = e.ToString(), cases = results }, new JsonSerializerOptions { WriteIndented = true })); return 1; }
     }
@@ -216,6 +246,13 @@ public static class UiChecks
 
     static async Task ReviewOptions(MainShell shell, string path, string theme)
     {
+        var book = ViewerOptions.BookWindow(shell, shell.Window);
+        book.Show();
+        await Layout();
+        Assert(ById<TextBox>(book, "ViewerBookPath").Text == @"%APPDATA%\Radmin\radmin.rpb", "wrong address book path");
+        Save(Capture(book), Path.Combine(path, $"viewer-book-{theme}.png"));
+        book.Close();
+
         var proxy = ClientOptions.ProxyWindow(shell, shell.Window);
         proxy.Show();
         await Layout();
