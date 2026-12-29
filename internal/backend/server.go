@@ -76,6 +76,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		db.Close()
 		return nil, e
 	}
+	ro.ContextTimeoutEnabled = true
 	rc := redis.NewClient(ro)
 	if e = rc.Ping(ctx).Err(); e != nil {
 		db.Close()
@@ -294,6 +295,13 @@ func (s *Server) Router() http.Handler {
 		m.HandleFunc(p, s.handle(s.authenticated(f)))
 	}
 	m.HandleFunc("GET /networks/state", s.handle(s.authenticated(s.networkState)))
+	m.HandleFunc("GET /devices/{id}/relay", s.handle(s.authenticated(s.streamRelay)))
+	m.HandleFunc("GET /game-networks", s.handle(s.authenticated(s.gameNetworks)))
+	m.HandleFunc("POST /game-networks", s.handle(s.authenticated(s.createGameNetwork)))
+	m.HandleFunc("POST /game-networks/{id}/join", s.handle(s.authenticated(s.joinGameNetwork)))
+	m.HandleFunc("POST /networks/{id}/listing", s.handle(s.authenticated(s.setNetworkListing)))
+	m.HandleFunc("POST /networks/{id}/rename", s.handle(s.authenticated(s.renameNetwork)))
+	m.HandleFunc("POST /networks/{id}/password", s.handle(s.authenticated(s.changeNetworkPassword)))
 	m.HandleFunc("GET /admin/state", s.handle(s.admin(s.adminState)))
 	m.HandleFunc("POST /admin/block", s.handle(s.admin(s.adminBlock)))
 	m.HandleFunc("POST /admin/manage", s.handle(s.admin(s.adminManage)))

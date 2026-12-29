@@ -144,8 +144,13 @@ func integrationServer(t *testing.T) (*Server, *httptest.Server) {
 	q := u.Query()
 	q.Set("search_path", schema)
 	u.RawQuery = q.Encode()
-	mini := miniredis.RunT(t)
-	s, e := New(ctx, Config{Database: u.String(), Redis: "redis://" + mini.Addr(), Secret: strings.Repeat("test-secret", 5), Relay: "127.0.0.1:51820", STUN: "127.0.0.1:3478"})
+	// Only point this at a disposable Redis instance. By default every test
+	// has a fresh in-memory store, including independent rate-limit buckets.
+	redisURL := os.Getenv("LINKLAN_TEST_REDIS")
+	if redisURL == "" {
+		redisURL = "redis://" + miniredis.RunT(t).Addr()
+	}
+	s, e := New(ctx, Config{Database: u.String(), Redis: redisURL, Secret: strings.Repeat("test-secret", 5), Relay: "127.0.0.1:51820", STUN: "127.0.0.1:3478"})
 	if e != nil {
 		t.Fatal(e)
 	}

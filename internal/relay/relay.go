@@ -23,6 +23,8 @@ type binding struct {
 	generation string
 	key        []byte
 	last       time.Time
+	renewHello time.Time
+	renewAuth  time.Time
 	window     protocol.ReplayWindow
 	tokens     float64
 	tokenAt    time.Time
@@ -71,8 +73,7 @@ func (r *Relay) getAuth(ctx context.Context, id protocol.ID) (model.RelayAuth, e
 	r.cache[id] = cachedAuth{a, now}
 	return a, nil
 }
-func (r *Relay) allowSource(addr *net.UDPAddr) bool {
-	now := time.Now()
+func (r *Relay) allowSource(addr *net.UDPAddr, now time.Time) bool {
 	ip := addr.IP.String()
 	v, exists := r.limits[ip]
 	if !exists && len(r.limits) >= 10000 {
@@ -85,38 +86,62 @@ func (r *Relay) allowSource(addr *net.UDPAddr) bool {
 	r.limits[ip] = v
 	return v.count <= 30
 }
+
+// Clients behind a NAT or the WebSocket bridge share a source IP. A live
+// binding at the exact same endpoint gets one hello and one response per
+// five seconds. The caller still checks its generation and authenticates it.
+func (r *Relay) allowRegistration(id protocol.ID, addr *net.UDPAddr, hello bool, now time.Time) (*binding, bool) {
+	b := r.bindings[id]
+	if b == nil || now.Sub(b.last) >= 40*time.Second || b.addr.Port != addr.Port || !b.addr.IP.Equal(addr.IP) {
+		return nil, r.allowSource(addr, now)
+	}
+	last := &b.renewAuth
+	if hello {
+		last = &b.renewHello
+	}
+	if now.Sub(*last) < 5*time.Second {
+		return nil, false
+	}
+	*last = now
+	return b, true
+}
+
 func (r *Relay) handle(ctx context.Context, conn *net.UDPConn, b []byte, addr *net.UDPAddr) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if len(b) < 4 {
 		return
 	}
+	// The API forwards authenticated registration over a private UDP socket.
+	// The marker hides that address from peers. Cookie and MAC verification
+	// still apply to the unmodified original registration.
+	stream := len(b) == 104 && string(b[:8]) == "LLT1LLA1"
+	if stream {
+		b = b[4:]
+	}
 	switch string(b[:4]) {
-	case "LLH1":
-		if len(b) != 36 || !r.allowSource(addr) {
+	case "LLH1", "LLA1":
+		hello := string(b[:4]) == "LLH1"
+		if (hello && len(b) != 36) || (!hello && len(b) != 100) {
 			return
 		}
 		var id protocol.ID
 		copy(id[:], b[4:20])
-		if _, e := r.getAuth(ctx, id); e != nil {
-			return
-		}
-		out := make([]byte, 68)
-		copy(out, "LLC1")
-		copy(out[4:36], b[4:36])
-		copy(out[36:], protocol.Cookie(r.secret, addr.String(), id, b[20:36], time.Now().Unix()/30))
-		conn.WriteToUDP(out, addr)
-	case "LLA1":
-		if len(b) != 100 || !r.allowSource(addr) {
-			return
-		}
-		var id protocol.ID
-		copy(id[:], b[4:20])
-		if !protocol.VerifyCookie(r.secret, addr.String(), id, b[20:36], b[36:68], time.Now()) {
+		now := time.Now()
+		renewal, allowed := r.allowRegistration(id, addr, hello, now)
+		if !allowed || (!hello && !protocol.VerifyCookie(r.secret, addr.String(), id, b[20:36], b[36:68], now)) {
 			return
 		}
 		a, e := r.getAuth(ctx, id)
-		if e != nil {
+		if e != nil || (renewal != nil && renewal.generation != a.Generation && !r.allowSource(addr, now)) {
+			return
+		}
+		if hello {
+			out := make([]byte, 68)
+			copy(out, "LLC1")
+			copy(out[4:36], b[4:36])
+			copy(out[36:], protocol.Cookie(r.secret, addr.String(), id, b[20:36], now.Unix()/30))
+			conn.WriteToUDP(out, addr)
 			return
 		}
 		key, e := base64.RawURLEncoding.DecodeString(a.Key)
@@ -132,9 +157,16 @@ func (r *Relay) handle(ctx context.Context, conn *net.UDPConn, b []byte, addr *n
 			existing = &binding{key: key, generation: a.Generation, tokens: r.Bandwidth, tokenAt: time.Now()}
 			r.bindings[id] = existing
 		}
+		if changed {
+			existing.renewHello, existing.renewAuth = time.Time{}, time.Time{}
+		}
 		existing.addr = addr
 		existing.last = time.Now()
-		raw, _ := json.Marshal(map[string]string{"Address": addr.String(), "Generation": a.Generation})
+		endpoint := addr.String()
+		if stream {
+			endpoint = ""
+		}
+		raw, _ := json.Marshal(map[string]string{"Address": endpoint, "Generation": a.Generation})
 		r.redis.Set(ctx, "endpoint:"+id.String(), raw, 40*time.Second)
 		if changed {
 			event, _ := json.Marshal(map[string]string{"type": "endpoint_updated", "network_id": a.NetworkID})
@@ -212,6 +244,11 @@ func (r *Relay) Serve(ctx context.Context, address string) error {
 	if e != nil {
 		return e
 	}
+	return r.ServeUDP(ctx, conn)
+}
+
+// ServeUDP takes ownership of an already bound UDP listener.
+func (r *Relay) ServeUDP(ctx context.Context, conn *net.UDPConn) error {
 	defer conn.Close()
 	conn.SetReadBuffer(4 * 1024 * 1024)
 	go func() { <-ctx.Done(); conn.Close() }()

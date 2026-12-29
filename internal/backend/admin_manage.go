@@ -121,13 +121,13 @@ func (s *Server) adminManage(w http.ResponseWriter, r *http.Request) error {
 		if b.Kind == "user" {
 			query = "UPDATE users SET password_hash=$2 WHERE id=$1 AND NOT device_only"
 		} else {
-			query = "UPDATE networks SET password_hash=$2,mode='password' WHERE id=$1"
+			query = "UPDATE networks SET password_hash=$2,mode='password',game_listed=false WHERE id=$1"
 		}
 	case "mode":
 		if b.Kind != "network" || (b.Mode != "approval" && b.Mode != "private" && b.Mode != "invite") {
 			return bad("Используйте approval, private или invite; для пароля — смену пароля")
 		}
-		query = "UPDATE networks SET mode=$2 WHERE id=$1"
+		query = "UPDATE networks SET mode=$2,game_listed=false WHERE id=$1"
 		args = append(args, b.Mode)
 	case "owner":
 		if b.Kind != "network" {
@@ -136,7 +136,7 @@ func (s *Server) adminManage(w http.ResponseWriter, r *http.Request) error {
 		if e := validID(b.Owner); e != nil {
 			return e
 		}
-		query = "UPDATE networks SET owner_id=$2 WHERE id=$1 AND EXISTS(SELECT 1 FROM users WHERE id=$2 AND NOT blocked)"
+		query = "UPDATE networks SET owner_id=$2,game_listed=false WHERE id=$1 AND EXISTS(SELECT 1 FROM users WHERE id=$2 AND NOT blocked)"
 		args = append(args, b.Owner)
 	case "description":
 		if b.Kind != "network" || len(b.Description) > 2000 {
@@ -241,7 +241,7 @@ func (s *Server) adminMember(w http.ResponseWriter, r *http.Request) error {
 		return e
 	}
 	var status string
-	if e = tx.QueryRow(ctx, `SELECT status FROM network_members WHERE network_id=$1 AND device_id=$2`, b.Network, b.Device).Scan(&status); e != nil {
+	if e = tx.QueryRow(ctx, `SELECT status FROM network_members WHERE network_id=$1 AND device_id=$2 FOR UPDATE`, b.Network, b.Device).Scan(&status); e != nil {
 		return e
 	}
 	switch b.Action {

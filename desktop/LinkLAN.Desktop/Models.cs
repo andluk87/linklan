@@ -11,6 +11,11 @@ public class WindowPosition { public int X { get; set; } public int Y { get; set
 public class Preferences
 {
     public string Server { get; set; } = ""; public string DeviceName { get; set; } = ""; public string Theme { get; set; } = "light"; public string Language { get; set; } = "ru";
+    public bool CheckUpdates { get; set; }
+    public string ProxyHost { get; set; } = "";
+    public string ProxyUser { get; set; } = "";
+    public int ProxyPort { get; set; }
+    public bool ProxyPasswordSaved { get; set; }
     public bool AutoConnect { get; set; }
     public bool StartAtLogon { get; set; } = true; public bool StartInTray { get; set; } = true; public bool NotifyDesktop { get; set; } = true; public bool NotifySound { get; set; } = true; public bool RespectFocus { get; set; } = true; public bool FirewallAllowed { get; set; }
     public WindowPosition Window { get; set; } = new(); public bool WindowDip { get; set; }
@@ -29,6 +34,7 @@ public class NetworkInfo
     public string Mode { get; set; } = "";
     public string Status { get; set; } = "";
     public bool Blocked { get; set; }
+    public bool GameListed { get; set; }
     public int MaxMembers { get; set; }
     public List<PeerInfo> Peers { get; set; } = [];
     public bool CanConnect => !Blocked && Status == "approved";

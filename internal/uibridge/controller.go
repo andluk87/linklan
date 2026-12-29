@@ -100,7 +100,7 @@ func (c *Controller) State() State {
 	}
 	for _, v := range views {
 		n := v.Network
-		out := Network{ID: n.ID, Name: n.Name, Description: n.Description, OwnerID: n.OwnerID, Subnet: n.Subnet, IP: n.IP, Mode: n.Mode, Status: n.Status, Blocked: n.Blocked, MaxMembers: n.MaxMembers, Peers: []Peer{}}
+		out := Network{ID: n.ID, Name: n.Name, Description: n.Description, OwnerID: n.OwnerID, Subnet: n.Subnet, IP: n.IP, Mode: n.Mode, Status: n.Status, Blocked: n.Blocked, GameListed: n.GameListed, MaxMembers: n.MaxMembers, Peers: []Peer{}}
 		if n.ID == state.ActiveNetworkID || state.OwnIP == "" && n.ID == cfg.NetworkID {
 			state.OwnIP = n.IP
 		}
@@ -483,6 +483,9 @@ func (c *Controller) preferences(p Preferences) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e := c.store.Update(func(cfg *tunnel.Config) {
+		if p.CheckUpdates != nil {
+			cfg.CheckUpdates = *p.CheckUpdates
+		}
 		if p.Theme != nil {
 			cfg.Theme = *p.Theme
 		}
@@ -536,13 +539,22 @@ func (c *Controller) call(ctx context.Context, method, path string, body, out an
 	return a.Call(ctx, method, path, body, out)
 }
 func (c *Controller) Handle(method string, raw json.RawMessage) (any, error) {
-	var b struct{ Name, Password, Confirm, Mode, Invite, Server, DeviceName, NetworkID, PeerID string }
+	var b command
 	if len(raw) > 0 && string(raw) != "null" {
 		if e := json.Unmarshal(raw, &b); e != nil {
 			return nil, e
 		}
 	}
 	switch method {
+	case "check-updates":
+		if c.opts.Preview {
+			return releaseInfo{Version: model.Version}, nil
+		}
+		return c.latestRelease()
+	case "proxy":
+		return c.changeProxy(raw)
+	case "games":
+		return c.games(b.Query)
 	case "state":
 		return c.State(), nil
 	case "settings":
@@ -607,6 +619,8 @@ func (c *Controller) Handle(method string, raw json.RawMessage) (any, error) {
 				return c.connect(id)
 			}
 			return nil
+		case "listing", "network-password", "rename-network":
+			return c.manage(ctx, method, b)
 		case "create", "join":
 			c.mu.Lock()
 			a, device := c.api, c.deviceID
@@ -615,7 +629,11 @@ func (c *Controller) Handle(method string, raw json.RawMessage) (any, error) {
 				return fmt.Errorf("Укажите сервер в настройках")
 			}
 			var n model.Network
-			if method == "create" {
+			if b.Mode == "game" {
+				if e := c.gameMember(ctx, method, b, device, &n); e != nil {
+					return e
+				}
+			} else if method == "create" {
 				b.Name = strings.TrimSpace(b.Name)
 				if len(b.Name) < 2 || len(b.Name) > 80 {
 					return fmt.Errorf("Имя сети: 2–80 байт")

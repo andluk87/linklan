@@ -287,6 +287,8 @@ public static class Dialogs
                     Toggle("Подключаться автоматически", p.AutoConnect, v => new { autoConnect = v });
                     Toggle("Запускать с Windows", p.StartAtLogon, v => new { startAtLogon = v });
                     Toggle("Запускать свёрнутым в трей", p.StartInTray, v => new { startInTray = v });
+                    Toggle("Проверять обновления на GitHub", p.CheckUpdates, v => new { checkUpdates = v });
+                    ActionButton("Прокси-сервер…").Click += (_, _) => ClientOptions.ProxyWindow(shell, d.Window).ShowDialog();
                     break;
                 case 3:
                     Toggle("Уведомления на рабочем столе", p.NotifyDesktop, v => new { notifyDesktop = v });
@@ -361,17 +363,182 @@ public static class Dialogs
 
     public static void Network(MainShell shell, bool create) => NetworkWindow(shell, create).ShowDialog();
 
+    sealed record GameNetwork(string Id, string Name, int Members, int MaxMembers)
+    {
+        public bool Full => Members >= MaxMembers;
+        public string Occupancy => $"{Members}/{MaxMembers}";
+        public string Description => $"{Name} · {Occupancy}";
+        public override string ToString() => Name;
+    }
+
+    sealed class GameBrowser : StackPanel
+    {
+        readonly MainShell shell;
+        readonly TextBox search = Dialog.Identify(new TextBox { MaxLength = 80 }, "GameSearch");
+        readonly Button refresh = Dialog.Identify(new Button { Style = Dialog.Style("DialogButton"), MinWidth = 68, MinHeight = 24 }, "GameRefresh");
+        readonly TextBlock status = Dialog.Identify(new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center,
+            Margin = new Thickness(12), IsHitTestVisible = false
+        }, "GameStatus");
+        public ListBox Games { get; } = Dialog.Identify(new ListBox
+        {
+            BorderThickness = new Thickness(0), Background = Brushes.Transparent, Padding = new Thickness(0),
+            ItemTemplate = (DataTemplate)Application.Current.FindResource("GameNetwork"),
+            ItemContainerStyle = Dialog.Style("GameItem")
+        }, "GameList");
+        public GameNetwork? Selection => Games.SelectedItem as GameNetwork;
+        CancellationTokenSource? active;
+
+        public GameBrowser(MainShell shell)
+        {
+            this.shell = shell;
+            var l = shell.VM.L;
+            string label = l["Игровые сети на этом сервере"];
+            var toolbar = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
+            toolbar.Children.Add(new TextBlock { Text = label, Margin = new Thickness(0, 0, 7, 0) });
+            refresh.Content = l["Обновить"];
+            refresh.ToolTip = refresh.Content + " (F5)";
+            refresh.Margin = new Thickness(6, 0, 0, 0);
+            DockPanel.SetDock(refresh, Dock.Right);
+            toolbar.Children.Add(refresh);
+            var prompt = new TextBlock
+            {
+                Text = l["Поиск по названию"], Margin = new Thickness(6, 0, 0, 0),
+                IsHitTestVisible = false, TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            prompt.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+            search.ToolTip = prompt.Text + " (Ctrl+F)";
+            AutomationProperties.SetName(search, prompt.Text);
+            toolbar.Children.Add(new Grid { Children = { search, prompt } });
+            Children.Add(toolbar);
+
+            AutomationProperties.SetName(Games, label);
+            AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
+            ScrollViewer.SetHorizontalScrollBarVisibility(Games, ScrollBarVisibility.Disabled);
+            var frame = new Border
+            {
+                Child = new Grid { Children = { Games, status } }, CornerRadius = new CornerRadius(4),
+                BorderThickness = new Thickness(1), Padding = new Thickness(1), Height = 244
+            };
+            frame.SetResourceReference(Border.BackgroundProperty, "Sidebar");
+            frame.SetResourceReference(Border.BorderBrushProperty, "InputBorder");
+            Children.Add(frame);
+
+            search.TextChanged += (_, _) =>
+            {
+                prompt.Visibility = search.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+                if (IsVisible) _ = Load(debounce: true);
+            };
+            refresh.Click += (_, _) => _ = Load();
+            IsVisibleChanged += (_, _) =>
+            {
+                if (IsVisible) { search.Focus(); _ = Load(); }
+                else { active?.Cancel(); Games.ItemsSource = null; }
+            };
+        }
+
+        public void Reset()
+        {
+            if (search.Text.Length > 0) search.Clear();
+            else if (IsVisible) _ = Load();
+        }
+
+        public void HandleKey(KeyEventArgs e)
+        {
+            if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.F)
+            {
+                search.Focus();
+                search.SelectAll();
+            }
+            else if (Keyboard.Modifiers == ModifierKeys.None && e.Key == Key.F5)
+            {
+                if (refresh.IsEnabled) _ = Load();
+            }
+            else if (search.IsKeyboardFocused && e.Key == Key.Down && Games.Items.Count > 0)
+            {
+                var first = Games.Items[0];
+                Games.SelectedItem = first;
+                Games.ScrollIntoView(first);
+                Games.UpdateLayout();
+                (Games.ItemContainerGenerator.ContainerFromItem(first) as ListBoxItem)?.Focus();
+            }
+            else return;
+            e.Handled = true;
+        }
+
+        async Task Load(bool debounce = false)
+        {
+            // The engine may answer an older request after a newer search or after the tab closes.
+            active?.Cancel();
+            using var request = new CancellationTokenSource();
+            active = request;
+            var l = shell.VM.L;
+            string query = search.Text.Trim();
+            Games.ItemsSource = null;
+            refresh.IsEnabled = false;
+            status.Text = l["Поиск…"];
+            try
+            {
+                if (debounce) await Task.Delay(300, request.Token);
+                request.Token.ThrowIfCancellationRequested();
+                var result = await shell.Engine.Call("games", new { query }).WaitAsync(TimeSpan.FromSeconds(15), request.Token);
+                if (request.IsCancellationRequested) return;
+                var games = result.Deserialize<GameNetwork[]>(EngineClient.Json) ?? [];
+                Games.ItemsSource = games;
+                status.Text = games.Length > 0 ? "" : l[query == "" ? "Игровых сетей пока нет" : "По этому запросу ничего не найдено"];
+            }
+            catch (Exception e)
+            {
+                if (!request.IsCancellationRequested)
+                    status.Text = l[e switch
+                    {
+                        TimeoutException => "Сервер не ответил вовремя. Обновите список.",
+                        InvalidOperationException => e.Message,
+                        _ => "Не удалось загрузить список игровых сетей"
+                    }];
+            }
+            finally
+            {
+                if (active == request) { active = null; refresh.IsEnabled = true; }
+            }
+        }
+    }
+
     public static Window NetworkWindow(MainShell shell, bool create)
     {
         var vm = shell.VM;
         var l = vm.L;
-        var d = new Dialog(shell, l[create ? "Создать сеть" : "Присоединиться к сети"], create ? 333 : 360);
+        var d = new Dialog(shell, l[create ? "Создать сеть" : "Присоединиться к сети"], 360);
+        d.Content.Margin = new Thickness(10, 6, 10, 10);
+        d.Footer.Margin = new Thickness(10, 0, 10, 6);
+        var tabs = new WrapPanel();
+        RadioButton Tab(string label, string id)
+        {
+            var tab = Dialog.Identify(new RadioButton { Content = l[label], Style = Dialog.Style("FormTab") }, id);
+            AutomationProperties.SetName(tab, l[label]);
+            tabs.Children.Add(tab);
+            return tab;
+        }
+        var passwordTab = Tab("По паролю", "NetworkPasswordMode");
+        var inviteTab = Tab("По приглашению", "NetworkInviteMode");
+        var gameTab = Tab("Игровая сеть", "NetworkGameMode");
+        d.Body.Children.Add(tabs);
+
+        var fields = new Grid { MinHeight = 54 };
+        var card = new Border
+        {
+            Child = fields, Padding = new Thickness(9, 9, 9, 12), CornerRadius = new CornerRadius(0, 10, 10, 10)
+        };
+        card.SetResourceReference(Border.BackgroundProperty, "Panel");
+        d.Body.Children.Add(card);
+        d.Body.Children.Add(d.Error);
+        var form = new StackPanel();
+        fields.Children.Add(form);
         var name = Dialog.Identify(new TextBox(), "NetworkName");
         var pass = Dialog.Identify(new PasswordBox(), "NetworkPassword");
         var confirmation = create ? Dialog.Identify(new PasswordBox(), "NetworkConfirmation") : null;
         var invite = !create ? Dialog.Identify(new TextBox(), "NetworkInviteCode") : null;
-
-        var form = new StackPanel();
         void AddField(Panel parent, string label, Control field, double labelWidth)
         {
             var row = new DockPanel();
@@ -388,44 +555,47 @@ public static class Dialogs
         }
         double width = l.Language == "en" ? 91 : create ? 81 : 63;
         AddField(form, "Имя сети", name, width);
-        AddField(form, "Пароль", pass, width);
-        System.Windows.Controls.Primitives.ToggleButton mode;
+        var passwords = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
+        AddField(passwords, "Пароль", pass, width);
+        if (confirmation != null) AddField(passwords, "Подтвердите пароль", confirmation, width);
+        form.Children.Add(passwords);
+
+        var invitation = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        CheckBox? publish = null;
+        GameBrowser? browser = null;
+        var publication = new StackPanel { Margin = new Thickness(0, 7, 0, 0) };
+        var approval = new TextBlock { TextWrapping = TextWrapping.Wrap };
         if (create)
         {
-            AddField(form, "Подтвердите пароль", confirmation!, width);
-            d.Body.Children.Add(form);
-            mode = new CheckBox
+            invitation.Children.Add(new TextBlock
             {
-                Content = new TextBlock { Text = l["По приглашению"], TextWrapping = TextWrapping.Wrap },
-                Style = Dialog.Style("Switch"), VerticalAlignment = VerticalAlignment.Center
-            };
-            d.Footer.LastChildFill = true;
-            d.Footer.Children.Add(mode);
+                Text = l["Только пользователи с кодом приглашения смогут войти в сеть."],
+                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0)
+            });
+            form.Children.Add(invitation);
+            publication.Children.Add(new TextBlock
+            {
+                Text = l["Пользователи этого сервера увидят название сети и число участников. Вы решаете, чьи заявки принять."],
+                TextWrapping = TextWrapping.Wrap
+            });
+            publish = Dialog.Identify(new CheckBox
+            {
+                Content = l["Опубликовать игровую сеть"], Style = Dialog.Style("Switch"), Margin = new Thickness(0, 5, 0, 0)
+            }, "GamePublish");
+            publication.Children.Add(publish);
+            form.Children.Add(publication);
         }
         else
         {
-            d.Content.Margin = new Thickness(10, 6, 10, 10);
-            d.Footer.Margin = new Thickness(10, 0, 10, 6);
-            var tabs = new StackPanel { Orientation = Orientation.Horizontal };
-            var passwordTab = new RadioButton { Content = l["По паролю"], IsChecked = true, Style = Dialog.Style("FormTab") };
-            mode = new RadioButton { Content = l["По приглашению"], Style = Dialog.Style("FormTab") };
-            tabs.Children.Add(passwordTab);
-            tabs.Children.Add(mode);
-            d.Body.Children.Add(tabs);
-            var codeForm = new StackPanel { Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Center };
-            AddField(codeForm, "Код приглашения", invite!, 108);
-            var fields = new Grid { MinHeight = 54 };
-            fields.Children.Add(form);
-            fields.Children.Add(codeForm);
-            var card = new Border { Child = fields, Padding = new Thickness(9, 9, 9, 14), CornerRadius = new CornerRadius(0, 10, 10, 10) };
-            card.SetResourceReference(Border.BackgroundProperty, "Panel");
-            d.Body.Children.Add(card);
-            mode.Checked += (_, _) => { form.Visibility = Visibility.Collapsed; codeForm.Visibility = Visibility.Visible; };
-            mode.Unchecked += (_, _) => { form.Visibility = Visibility.Visible; codeForm.Visibility = Visibility.Collapsed; };
+            AddField(invitation, "Код приглашения", invite!, 108);
+            fields.Children.Add(invitation);
+            browser = new GameBrowser(shell) { Visibility = Visibility.Collapsed };
+            fields.Children.Add(browser);
+            d.Footer.LastChildFill = true;
+            approval.Margin = new Thickness(0, 0, 6, 0);
+            d.Footer.Children.Add(approval);
         }
-        Dialog.Identify(mode, "NetworkInviteMode");
-        AutomationProperties.SetName(mode, l["По приглашению"]);
-        d.Body.Children.Add(d.Error);
+
         bool sending = false;
         var submit = Dialog.Identify(d.Button(l[create ? "Создать" : "Присоединиться"]), "NetworkSubmit");
         submit.IsDefault = true;
@@ -438,52 +608,127 @@ public static class Dialogs
         }
         void UpdateSubmit()
         {
-            bool byCode = mode.IsChecked == true;
-            submit.IsEnabled = !sending && (byCode && !create
-                ? !string.IsNullOrWhiteSpace(invite!.Text)
-                : !string.IsNullOrWhiteSpace(name.Text) && (!create || byCode ||
-                    (Filled(pass) && Filled(confirmation!))));
+            bool named = !string.IsNullOrWhiteSpace(name.Text);
+            bool ready;
+            if (gameTab.IsChecked == true && !create)
+            {
+                var game = browser!.Selection;
+                var existing = game == null ? null : vm.Networks.FirstOrDefault(n => n.Id == game.Id);
+                approval.Text = existing != null
+                    ? existing.Network.CanConnect ? l["Вы уже в этой сети"] : existing.AccessLabel
+                    : l[game?.Full == true ? "Сеть заполнена" : "Вход по заявке с одобрения владельца."];
+                ready = game is { Full: false } && existing == null;
+            }
+            else if (gameTab.IsChecked == true) ready = named && publish!.IsChecked == true;
+            else if (inviteTab.IsChecked == true) ready = create ? named : !string.IsNullOrWhiteSpace(invite!.Text);
+            else ready = named && (!create || Filled(pass) && Filled(confirmation!));
+            submit.IsEnabled = !sending && ready;
         }
         void UpdateMode()
         {
-            pass.IsEnabled = mode.IsChecked != true;
-            if (confirmation != null) confirmation.IsEnabled = pass.IsEnabled;
-            if (invite != null)
+            bool byCode = inviteTab.IsChecked == true;
+            bool byGame = gameTab.IsChecked == true;
+            bool byPassword = passwordTab.IsChecked == true;
+            passwords.Visibility = byPassword ? Visibility.Visible : Visibility.Collapsed;
+            passwords.IsEnabled = byPassword;
+            invitation.Visibility = byCode ? Visibility.Visible : Visibility.Collapsed;
+            if (create)
             {
-                invite.IsEnabled = mode.IsChecked == true;
-                name.IsEnabled = !invite.IsEnabled;
+                publish!.IsChecked = false;
+                publication.Visibility = byGame ? Visibility.Visible : Visibility.Collapsed;
+            }
+            else
+            {
+                invite!.IsEnabled = byCode;
+                form.IsEnabled = byPassword;
+                form.Visibility = byPassword ? Visibility.Visible : Visibility.Collapsed;
+                d.Window.Width = byGame ? 490 : 360;
+                approval.Visibility = byGame ? Visibility.Visible : Visibility.Collapsed;
+                submit.Content = l[byGame ? "Подать заявку" : "Присоединиться"];
+                browser!.Visibility = byGame ? Visibility.Visible : Visibility.Collapsed;
             }
             d.Error.Text = "";
             UpdateSubmit();
         }
-        mode.Checked += (_, _) => UpdateMode();
-        mode.Unchecked += (_, _) => UpdateMode();
+        var modes = new[] { passwordTab, inviteTab, gameTab };
+        foreach (var tab in modes) tab.Checked += (_, _) => UpdateMode();
         name.TextChanged += (_, _) => UpdateSubmit();
-        if (invite != null) invite.TextChanged += (_, _) => UpdateSubmit();
         if (create)
         {
             pass.PasswordChanged += (_, _) => UpdateSubmit();
             confirmation!.PasswordChanged += (_, _) => UpdateSubmit();
+            publish!.Checked += (_, _) => UpdateSubmit();
+            publish.Unchecked += (_, _) => UpdateSubmit();
         }
-        UpdateMode();
+        else
+        {
+            invite!.TextChanged += (_, _) => UpdateSubmit();
+            browser!.Games.SelectionChanged += (_, _) => { d.Error.Text = ""; UpdateSubmit(); };
+            browser.Games.MouseDoubleClick += async (_, e) =>
+            {
+                if (e.ChangedButton == MouseButton.Left && e.OriginalSource is DependencyObject source &&
+                    ItemsControl.ContainerFromElement(browser.Games, source) is ListBoxItem { IsSelected: true, IsEnabled: true })
+                    await Submit();
+            };
+        }
+        passwordTab.IsChecked = true;
+        string server = vm.Settings.Server;
+        void SyncMembership(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (sending || e.PropertyName != nameof(MainVM.Settings)) return;
+            if (server != vm.Settings.Server)
+            {
+                server = vm.Settings.Server;
+                if (publish != null) publish.IsChecked = false;
+                browser?.Reset();
+            }
+            if (!create && gameTab.IsChecked == true) UpdateSubmit();
+        }
+        vm.PropertyChanged += SyncMembership;
+        d.Window.Closed += (_, _) => vm.PropertyChanged -= SyncMembership;
         d.Window.Loaded += (_, _) => name.Focus();
+        d.Window.PreviewKeyDown += (_, e) =>
+        {
+            if (sending) return;
+            if (e.Key == Key.Tab && Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
+            {
+                int current = Array.FindIndex(modes, t => t.IsChecked == true);
+                int step = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? -1 : 1;
+                var tab = modes[(current + step + modes.Length) % modes.Length];
+                tab.Focus();
+                tab.IsChecked = true;
+                e.Handled = true;
+            }
+            else if (browser?.IsVisible == true) browser.HandleKey(e);
+        };
+        // Enlarging the directory near the screen edge must leave the footer reachable.
+        d.Window.SizeChanged += (_, e) =>
+        {
+            var area = SystemParameters.WorkArea;
+            if (!d.Window.IsLoaded || !area.Contains(d.Window.Left, d.Window.Top)) return;
+            if (d.Window.Left + e.NewSize.Width > area.Right) d.Window.Left = Math.Max(area.Left, area.Right - e.NewSize.Width);
+            if (d.Window.Top + e.NewSize.Height > area.Bottom) d.Window.Top = Math.Max(area.Top, area.Bottom - e.NewSize.Height);
+        };
         return d.Window;
 
         async Task Submit()
         {
-            bool byCode = mode.IsChecked == true;
-            if (byCode && invite != null && string.IsNullOrWhiteSpace(invite.Text))
+            if (!submit.IsEnabled || sending || !d.Window.IsVisible) return;
+            // Each mode sends only its own inputs, even after switching tabs.
+            object request;
+            if (gameTab.IsChecked == true)
             {
-                d.Error.Text = l["Введите код приглашения"];
-                invite.Focus();
-                return;
+                if (create && publish!.IsChecked == true) request = new { mode = "game", name = name.Text.Trim() };
+                else if (!create && browser!.Selection is { } game) request = new { mode = "game", networkId = game.Id };
+                else return;
             }
-            // Never read a password from a disabled input or send an unused credential.
-            object request = byCode
-                ? create ? new { name = name.Text.Trim(), mode = "invite" }
-                         : new { mode = "invite", invite = invite!.Text.Trim() }
-                : new { name = name.Text.Trim(), mode = "password", password = pass.Password, confirm = confirmation?.Password };
+            else if (inviteTab.IsChecked == true)
+                request = create ? new { name = name.Text.Trim(), mode = "invite" }
+                                 : new { mode = "invite", invite = invite!.Text.Trim() };
+            else request = new { name = name.Text.Trim(), mode = "password", password = pass.Password, confirm = confirmation?.Password };
             sending = true;
+            d.Body.IsEnabled = false;
+            d.Error.Text = "";
             UpdateSubmit();
             try
             {
@@ -498,7 +743,7 @@ public static class Dialogs
                     Dialog.Message(shell, pending.Name, l["Заявка отправлена владельцу сети"]);
             }
             catch (Exception e) { d.Error.Text = l[e.Message]; }
-            finally { sending = false; UpdateSubmit(); }
+            finally { sending = false; d.Body.IsEnabled = true; UpdateSubmit(); }
         }
     }
 

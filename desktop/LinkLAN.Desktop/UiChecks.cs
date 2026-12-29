@@ -177,6 +177,39 @@ public static class UiChecks
         }
     }
 
+    static async Task ReviewOptions(MainShell shell, string path, string theme)
+    {
+        var proxy = ClientOptions.ProxyWindow(shell, shell.Window);
+        proxy.Show();
+        await Layout();
+        var toggle = ById<CheckBox>(proxy, "ProxyEnabled");
+        var address = ById<TextBox>(proxy, "ProxyHost");
+        Assert(toggle.IsChecked != true && !address.IsEnabled, "custom proxy enabled by default");
+        toggle.IsChecked = true;
+        Assert(address.IsEnabled && ById<PasswordBox>(proxy, "ProxyPassword").Password.Length == 0,
+            "proxy edit disabled or exposed a saved password");
+        address.Text = "proxy.example";
+        await Layout();
+        Save(Capture(proxy), Path.Combine(path, $"proxy-{theme}.png"));
+        proxy.Close();
+
+        var network = shell.VM.Networks[0].Network;
+        foreach (bool changePassword in new[] { false, true })
+        {
+            var editor = ClientOptions.NetworkEditor(shell, network, changePassword);
+            editor.Show();
+            await Layout();
+            if (changePassword)
+            {
+                Assert(ById<PasswordBox>(editor, "NewPassword").IsVisible &&
+                    ById<PasswordBox>(editor, "ConfirmNewPassword").IsVisible, "password confirmation missing");
+            }
+            else Assert(ById<TextBox>(editor, "NetworkNewName").Text == network.Name, "wrong network in rename dialog");
+            Save(Capture(editor), Path.Combine(path, (changePassword ? "password-" : "rename-") + theme + ".png"));
+            editor.Close();
+        }
+    }
+
     static async Task ReviewDialogs(MainShell shell, string path)
     {
         foreach (var theme in new[] { "light", "dark" })
@@ -208,6 +241,7 @@ public static class UiChecks
                 context.IsOpen = false;
             }
 
+            await ReviewOptions(shell, path, theme);
             var about = Dialogs.AboutWindow(shell);
             about.Show();
             await Layout();
@@ -259,9 +293,85 @@ public static class UiChecks
                 }
                 await Layout();
                 Save(Capture(dialog), Path.Combine(path, $"{kind}-{theme}-invite.png"));
+                await ReviewGames(dialog, create, theme, path);
                 dialog.Close();
             }
         }
+    }
+
+    static async Task ReviewGames(Window dialog, bool create, string theme, string path)
+    {
+        var password = ById<RadioButton>(dialog, "NetworkPasswordMode");
+        var invite = ById<RadioButton>(dialog, "NetworkInviteMode");
+        var game = ById<RadioButton>(dialog, "NetworkGameMode");
+        var submit = ById<Button>(dialog, "NetworkSubmit");
+        var name = ById<TextBox>(dialog, "NetworkName");
+        var secret = ById<PasswordBox>(dialog, "NetworkPassword");
+        double width = dialog.ActualWidth;
+        Assert(game.IsVisible && game.ActualWidth > 0 &&
+            game.TranslatePoint(new Point(game.ActualWidth, 0), dialog).X <= width &&
+            Near(game.TranslatePoint(new Point(), dialog).Y, password.TranslatePoint(new Point(), dialog).Y),
+            "network tabs wrap or clip");
+        game.IsChecked = true;
+        await Layout();
+        Assert(invite.IsChecked == false && password.IsChecked == false && !secret.IsVisible && !submit.IsEnabled,
+            "gaming mode submitted a previous tab's credentials");
+        if (create)
+        {
+            var consent = ById<CheckBox>(dialog, "GamePublish");
+            Assert(name.IsVisible && consent.IsVisible && consent.IsChecked != true, "gaming publication defaults to enabled");
+            consent.IsChecked = true;
+            Assert(submit.IsEnabled, "gaming network cannot be created after consent");
+            name.Text = " ";
+            Assert(!submit.IsEnabled, "blank gaming name accepted");
+            name.Text = "LinkLAN Arena";
+            await Layout();
+            Save(Capture(dialog), Path.Combine(path, $"create-{theme}-game.png"));
+            invite.IsChecked = true;
+            game.IsChecked = true;
+            Assert(consent.IsChecked == false && !submit.IsEnabled, "publication consent persisted across modes");
+        }
+        else
+        {
+            var list = ById<ListBox>(dialog, "GameList");
+            var search = ById<TextBox>(dialog, "GameSearch");
+            var refresh = ById<Button>(dialog, "GameRefresh");
+            var status = ById<TextBlock>(dialog, "GameStatus");
+            async Task Results(int count)
+            {
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                while (!refresh.IsEnabled && timer.Elapsed < TimeSpan.FromSeconds(5)) await Task.Delay(25);
+                await Layout();
+                Assert(refresh.IsEnabled && list.Items.Count == count && (count == 0) == (status.Text.Length > 0),
+                    $"unexpected games for '{search.Text}': {list.Items.Count}, {status.Text}");
+            }
+            Assert(!name.IsVisible && !ById<TextBox>(dialog, "NetworkInviteCode").IsVisible &&
+                search.IsVisible && list.IsVisible && dialog.ActualWidth > width, "game directory overlaps private fields");
+            await Results(2);
+            Assert(Descendants<TextBlock>(list).Any(t => t.Text == "7/32"), "game member count missing");
+            list.SelectedIndex = 0;
+            Assert(submit.IsEnabled, "cannot request membership in selected game");
+            await Layout();
+            Save(Capture(dialog), Path.Combine(path, $"join-{theme}-game.png"));
+            search.Text = "Club";
+            Assert(!submit.IsEnabled && list.SelectedIndex == -1, "stale game can be joined during search");
+            search.Text = "aReNa";
+            await Results(1);
+            Assert(list.Items[0].ToString() == "LinkLAN Arena", "game search ignored the latest query");
+            search.Text = "missing-game";
+            await Results(0);
+            search.Clear();
+            await Results(2);
+            list.SelectedIndex = 0;
+            refresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Results(2);
+            Assert(!submit.IsEnabled && list.SelectedIndex == -1, "refresh retained a stale game selection");
+            search.Text = "Club"; // Leave this tab with a delayed search pending.
+        }
+        password.IsChecked = true;
+        await Layout();
+        Assert(name.IsVisible && secret.IsVisible && secret.IsEnabled && Near(dialog.ActualWidth, width),
+            "password form did not recover after gaming mode");
     }
 
     static async Task CompactReview(MainShell shell, string path)

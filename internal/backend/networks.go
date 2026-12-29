@@ -15,11 +15,32 @@ import (
 
 func scanNetwork(row pgx.Row) (model.Network, error) {
 	var n model.Network
-	e := row.Scan(&n.ID, &n.Name, &n.Description, &n.OwnerID, &n.Subnet, &n.Mode, &n.MaxMembers, &n.Blocked)
+	e := row.Scan(&n.ID, &n.Name, &n.Description, &n.OwnerID, &n.Subnet, &n.Mode, &n.MaxMembers, &n.Blocked, &n.GameListed)
 	return n, e
 }
 
-const networkColumns = `id::text,name,description,owner_id::text,subnet::text,mode,max_members,blocked`
+const networkColumns = `id::text,name,description,owner_id::text,subnet::text,mode,max_members,blocked,game_listed`
+
+const maxDeviceNetworks = 128
+
+// Creation and joining use the same device lock across API replicas. Count
+// after acquiring it so a waiting transaction sees the previous commit.
+// Include pending and blocked memberships, just like /networks/state.
+func lockDeviceMemberships(ctx context.Context, tx pgx.Tx, user, device string) (int, error) {
+	if err := validID(device); err != nil {
+		return 0, err
+	}
+	tag, err := tx.Exec(ctx, `SELECT 1 FROM devices WHERE id=$1 AND user_id=$2 AND NOT blocked FOR NO KEY UPDATE`, device, user)
+	if err != nil {
+		return 0, err
+	}
+	if tag.RowsAffected() == 0 {
+		return 0, forbidden()
+	}
+	var count int
+	err = tx.QueryRow(ctx, `SELECT count(*) FROM network_members WHERE device_id=$1`, device).Scan(&count)
+	return count, err
+}
 
 func (s *Server) listNetworks(w http.ResponseWriter, r *http.Request) error {
 	out, e := s.readNetworks(r)
@@ -36,7 +57,7 @@ func (s *Server) readNetworks(r *http.Request) ([]model.Network, error) {
 			return nil, err
 		}
 	}
-	rows, e := s.db.Query(r.Context(), `SELECT n.id::text,n.name,n.description,n.owner_id::text,n.subnet::text,n.mode,n.max_members,n.blocked,m.status,COALESCE(host(m.virtual_ip),''),(SELECT count(*) FROM network_members WHERE network_id=n.id AND status='approved') FROM networks n JOIN network_members m ON m.network_id=n.id JOIN devices d ON d.id=m.device_id WHERE d.user_id=$1 AND ($2='' OR d.id::text=$2) ORDER BY n.created_at`, who(r).User.ID, device)
+	rows, e := s.db.Query(r.Context(), `SELECT n.id::text,n.name,n.description,n.owner_id::text,n.subnet::text,n.mode,n.max_members,n.blocked,n.game_listed,m.status,COALESCE(host(m.virtual_ip),''),(SELECT count(*) FROM network_members WHERE network_id=n.id AND status='approved') FROM networks n JOIN network_members m ON m.network_id=n.id JOIN devices d ON d.id=m.device_id WHERE d.user_id=$1 AND ($2='' OR d.id::text=$2) ORDER BY n.created_at`, who(r).User.ID, device)
 	if e != nil {
 		return nil, e
 	}
@@ -45,7 +66,7 @@ func (s *Server) readNetworks(r *http.Request) ([]model.Network, error) {
 	seen := map[string]bool{}
 	for rows.Next() {
 		var n model.Network
-		if e = rows.Scan(&n.ID, &n.Name, &n.Description, &n.OwnerID, &n.Subnet, &n.Mode, &n.MaxMembers, &n.Blocked, &n.Status, &n.IP, &n.Members); e != nil {
+		if e = rows.Scan(&n.ID, &n.Name, &n.Description, &n.OwnerID, &n.Subnet, &n.Mode, &n.MaxMembers, &n.Blocked, &n.GameListed, &n.Status, &n.IP, &n.Members); e != nil {
 			return nil, e
 		}
 		if !seen[n.ID] {
@@ -66,22 +87,18 @@ func (s *Server) networkState(w http.ResponseWriter, r *http.Request) error {
 	if e != nil {
 		return e
 	}
-	if len(networks) > 128 {
+	if len(networks) > maxDeviceNetworks {
 		return conflict("Слишком много сетей для одного устройства")
 	}
 	out := make([]model.NetworkView, 0, len(networks))
 	for _, n := range networks {
 		v := model.NetworkView{Network: n, Peers: []model.Peer{}}
 		if !n.Blocked && n.Status == "approved" {
-			peers, err := s.peerList(r.Context(), n.ID)
+			peers, err := s.peerList(r.Context(), n.ID, who(r).User.ID)
 			if err != nil {
 				return err
 			}
-			for _, p := range peers {
-				if n.OwnerID == who(r).User.ID || p.Status == "approved" || p.UserID == who(r).User.ID {
-					v.Peers = append(v.Peers, p)
-				}
-			}
+			v.Peers = peers
 		}
 		out = append(out, v)
 	}
@@ -89,13 +106,27 @@ func (s *Server) networkState(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 func (s *Server) createNetwork(w http.ResponseWriter, r *http.Request) error {
+	return s.createNetworkWithListing(w, r, false)
+}
+
+func (s *Server) createGameNetwork(w http.ResponseWriter, r *http.Request) error {
+	return s.createNetworkWithListing(w, r, true)
+}
+
+// A distinct endpoint plus an explicit opt-in protects both old clients and
+// clients talking to servers that do not yet support the directory.
+func (s *Server) createNetworkWithListing(w http.ResponseWriter, r *http.Request, listed bool) error {
 	var b struct {
 		Name, Description, Mode, Password string
 		DeviceID                          string `json:"device_id"`
 		MaxMembers                        int    `json:"max_members"`
+		GameListed                        bool   `json:"game_listed"`
 	}
 	if e := decode(w, r, &b); e != nil {
 		return e
+	}
+	if b.GameListed != listed || (listed && (b.Mode != "approval" || b.Password != "")) {
+		return bad("Для каталога подтвердите публикацию сети с одобрением владельца")
 	}
 	b.Name = strings.TrimSpace(b.Name)
 	if len(b.Name) < 2 || len(b.Name) > 80 || len(b.Description) > 1024 {
@@ -133,6 +164,13 @@ func (s *Server) createNetwork(w http.ResponseWriter, r *http.Request) error {
 		return e
 	}
 	defer tx.Rollback(r.Context())
+	memberships, e := lockDeviceMemberships(r.Context(), tx, who(r).User.ID, b.DeviceID)
+	if e != nil {
+		return e
+	}
+	if memberships >= maxDeviceNetworks {
+		return conflict("Лимит: 128 сетей на устройство")
+	}
 	var index int
 	// Per-user quota serializes creation on the user row.
 	var uid string
@@ -140,7 +178,9 @@ func (s *Server) createNetwork(w http.ResponseWriter, r *http.Request) error {
 		return e
 	}
 	var count int
-	tx.QueryRow(r.Context(), `SELECT count(*) FROM networks WHERE owner_id=$1`, uid).Scan(&count)
+	if e = tx.QueryRow(r.Context(), `SELECT count(*) FROM networks WHERE owner_id=$1`, uid).Scan(&count); e != nil {
+		return e
+	}
 	if count >= 32 {
 		return conflict("Лимит: 32 сети на аккаунт")
 	}
@@ -148,7 +188,8 @@ func (s *Server) createNetwork(w http.ResponseWriter, r *http.Request) error {
 		return e
 	}
 	n := model.Network{ID: auth.UUID(), Name: b.Name, Description: b.Description, OwnerID: uid, Subnet: fmt.Sprintf("10.%d.%d.0/24", 32+index/256, index%256), Mode: b.Mode, MaxMembers: b.MaxMembers, Status: "approved", IP: fmt.Sprintf("10.%d.%d.2", 32+index/256, index%256)}
-	if _, e = tx.Exec(r.Context(), `INSERT INTO networks(id,owner_id,name,description,subnet,mode,password_hash,max_members) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, n.ID, n.OwnerID, n.Name, n.Description, n.Subnet, n.Mode, hash, n.MaxMembers); e != nil {
+	n.GameListed = listed
+	if _, e = tx.Exec(r.Context(), `INSERT INTO networks(id,owner_id,name,description,subnet,mode,password_hash,max_members,game_listed) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, n.ID, n.OwnerID, n.Name, n.Description, n.Subnet, n.Mode, hash, n.MaxMembers, n.GameListed); e != nil {
 		return conflict("Название сети занято или сеть не удалось создать")
 	}
 	if _, e = tx.Exec(r.Context(), `INSERT INTO network_members(network_id,device_id,virtual_ip,status) VALUES($1,$2,$3,'approved')`, n.ID, b.DeviceID, n.IP); e != nil {
@@ -158,6 +199,9 @@ func (s *Server) createNetwork(w http.ResponseWriter, r *http.Request) error {
 		return e
 	}
 	s.audit(r.Context(), uid, "network_created", n.ID)
+	if listed {
+		s.audit(r.Context(), uid, "network_listed", n.ID)
+	}
 	s.event(r.Context(), n.ID, "", "network_updated")
 	output(w, 201, n)
 	return nil
@@ -207,6 +251,14 @@ func allocate(ctx context.Context, tx pgx.Tx, n model.Network, device string) (s
 	return "", conflict("Нет свободных IPv4")
 }
 func (s *Server) joinNetwork(w http.ResponseWriter, r *http.Request) error {
+	return s.joinNetworkByIDOrName(w, r, false)
+}
+
+func (s *Server) joinGameNetwork(w http.ResponseWriter, r *http.Request) error {
+	return s.joinNetworkByIDOrName(w, r, true)
+}
+
+func (s *Server) joinNetworkByIDOrName(w http.ResponseWriter, r *http.Request, fromDirectory bool) error {
 	var b struct {
 		DeviceID        string `json:"device_id"`
 		Password, Token string
@@ -214,19 +266,32 @@ func (s *Server) joinNetwork(w http.ResponseWriter, r *http.Request) error {
 	if e := decode(w, r, &b); e != nil {
 		return e
 	}
-	if _, e := s.ownsDevice(r.Context(), who(r).User.ID, b.DeviceID); e != nil {
-		return e
-	}
 	id := r.PathValue("id")
+	lookup := `SELECT ` + networkColumns + `,password_hash FROM networks n
+		WHERE (n.id::text=$1 OR lower(n.name)=lower($1)) AND (NOT n.game_listed OR (` + visibleGameNetwork + `))
+		ORDER BY (n.id::text=$1) DESC LIMIT 1 FOR UPDATE`
+	if fromDirectory {
+		if e := validID(id); e != nil {
+			return e
+		}
+		if b.Password != "" || b.Token != "" {
+			return bad("Для игровой сети отправьте заявку без пароля и приглашения")
+		}
+		// Recheck publication under the same row lock as the membership change.
+		lookup = `SELECT ` + networkColumns + `,password_hash FROM networks n WHERE n.id=$1 AND ` + visibleGameNetwork + ` FOR UPDATE`
+	}
 	tx, e := s.db.Begin(r.Context())
 	if e != nil {
 		return e
 	}
 	defer tx.Rollback(r.Context())
-	// ID or globally unique name can be used; parameter remains text until resolved.
+	memberships, e := lockDeviceMemberships(r.Context(), tx, who(r).User.ID, b.DeviceID)
+	if e != nil {
+		return e
+	}
 	var n model.Network
 	var hash string
-	e = tx.QueryRow(r.Context(), `SELECT `+networkColumns+`,password_hash FROM networks WHERE id::text=$1 OR lower(name)=lower($1) FOR UPDATE`, id).Scan(&n.ID, &n.Name, &n.Description, &n.OwnerID, &n.Subnet, &n.Mode, &n.MaxMembers, &n.Blocked, &hash)
+	e = tx.QueryRow(r.Context(), lookup, id).Scan(&n.ID, &n.Name, &n.Description, &n.OwnerID, &n.Subnet, &n.Mode, &n.MaxMembers, &n.Blocked, &n.GameListed, &hash)
 	if e != nil {
 		return e
 	}
@@ -234,9 +299,15 @@ func (s *Server) joinNetwork(w http.ResponseWriter, r *http.Request) error {
 		return forbidden()
 	}
 	var status, ip string
-	_ = tx.QueryRow(r.Context(), `SELECT status,COALESCE(host(virtual_ip),'') FROM network_members WHERE network_id=$1 AND device_id=$2`, n.ID, b.DeviceID).Scan(&status, &ip)
+	e = tx.QueryRow(r.Context(), `SELECT status,COALESCE(host(virtual_ip),'') FROM network_members WHERE network_id=$1 AND device_id=$2 FOR UPDATE`, n.ID, b.DeviceID).Scan(&status, &ip)
+	if e != nil && e != pgx.ErrNoRows {
+		return e
+	}
 	if status == "blocked" {
 		return forbidden()
+	}
+	if status == "" && memberships >= maxDeviceNetworks {
+		return conflict("Лимит: 128 сетей на устройство")
 	}
 	if status == "approved" {
 		n.IP = ip
@@ -246,7 +317,9 @@ func (s *Server) joinNetwork(w http.ResponseWriter, r *http.Request) error {
 	}
 	owner := n.OwnerID == who(r).User.ID
 	validInvite := false
-	if b.Token != "" && len(b.Token) <= 256 {
+	// Published networks require approval even if an older client supplies
+	// an invite issued before publication. Leave its remaining uses alone.
+	if !n.GameListed && b.Token != "" && len(b.Token) <= 256 {
 		var left int
 		e = tx.QueryRow(r.Context(), `SELECT remaining FROM invites WHERE hash=$1 AND network_id=$2 AND expires_at>now() AND remaining>0 FOR UPDATE`, auth.HashToken(b.Token), n.ID).Scan(&left)
 		validInvite = e == nil
@@ -266,8 +339,15 @@ func (s *Server) joinNetwork(w http.ResponseWriter, r *http.Request) error {
 				return forbidden()
 			}
 		case "approval":
+			if status == "pending" {
+				n.Status = status
+				output(w, 202, n)
+				return nil
+			}
 			var count int
-			tx.QueryRow(r.Context(), `SELECT count(*) FROM network_members WHERE network_id=$1`, n.ID).Scan(&count)
+			if e = tx.QueryRow(r.Context(), `SELECT count(*) FROM network_members WHERE network_id=$1`, n.ID).Scan(&count); e != nil {
+				return e
+			}
 			if count >= n.MaxMembers*2 {
 				return conflict("Слишком много заявок")
 			}
@@ -415,12 +495,12 @@ func (s *Server) approveMember(w http.ResponseWriter, r *http.Request) error {
 		return e
 	}
 	defer tx.Rollback(r.Context())
-	n, e := scanNetwork(tx.QueryRow(r.Context(), `SELECT `+networkColumns+` FROM networks WHERE id=$1 FOR UPDATE`, id))
+	n, e := scanNetwork(tx.QueryRow(r.Context(), `SELECT `+networkColumns+` FROM networks WHERE id=$1 AND owner_id=$2 AND NOT blocked FOR UPDATE`, id, who(r).User.ID))
 	if e != nil {
 		return e
 	}
 	var status string
-	if e = tx.QueryRow(r.Context(), `SELECT status FROM network_members WHERE network_id=$1 AND device_id=$2`, id, peer).Scan(&status); e != nil {
+	if e = tx.QueryRow(r.Context(), `SELECT status FROM network_members WHERE network_id=$1 AND device_id=$2 FOR UPDATE`, id, peer).Scan(&status); e != nil {
 		return e
 	}
 	if status != "pending" {
@@ -460,8 +540,16 @@ func (s *Server) invite(w http.ResponseWriter, r *http.Request) error {
 	}
 	token := auth.Random(32)
 	expires := time.Now().Add(time.Duration(b.Hours) * time.Hour)
-	if _, e := s.db.Exec(r.Context(), `INSERT INTO invites(hash,network_id,remaining,expires_at) VALUES($1,$2,$3,$4)`, auth.HashToken(token), b.NetworkID, b.Uses, expires); e != nil {
+	result, e := s.db.Exec(r.Context(), `
+		INSERT INTO invites(hash,network_id,remaining,expires_at)
+		SELECT $1,id,$3,$4 FROM networks
+		WHERE id=$2 AND owner_id=$5 AND NOT blocked AND NOT game_listed FOR SHARE`,
+		auth.HashToken(token), b.NetworkID, b.Uses, expires, who(r).User.ID)
+	if e != nil {
 		return e
+	}
+	if result.RowsAffected() == 0 {
+		return forbidden()
 	}
 	s.audit(r.Context(), who(r).User.ID, "invite_created", b.NetworkID)
 	output(w, 201, map[string]any{"token": token, "network_id": b.NetworkID, "expires_at": expires})

@@ -2,7 +2,7 @@ package model
 
 import "time"
 
-var Version = "0.7.6"
+var Version = "0.8.0"
 
 func DeviceProof(challenge, publicKey, name, version string) string {
 	return "LinkLAN device access|" + challenge + "|" + publicKey + "|" + name + "|" + version
@@ -48,6 +48,7 @@ type Network struct {
 	Mode        string `json:"mode"`
 	MaxMembers  int    `json:"max_members"`
 	Blocked     bool   `json:"blocked"`
+	GameListed  bool   `json:"game_listed,omitempty"`
 	Status      string `json:"status"`
 	IP          string `json:"virtual_ip"`
 	Members     int    `json:"members"`

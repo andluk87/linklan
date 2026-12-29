@@ -15,7 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gorilla/websocket"
 	"linklan/internal/model"
 	"linklan/internal/protocol"
 	"linklan/internal/stun"
@@ -64,6 +63,8 @@ type Engine struct {
 	relaySequence   uint64
 	nonce           []byte
 	relayReady      bool
+	lastUDPRelay    time.Time
+	stream          *relayStream
 	wake            chan struct{}
 	started         time.Time
 	lastSync        time.Time
@@ -78,7 +79,7 @@ type Engine struct {
 
 func Start(parent context.Context, api *API, network string, factory AdapterFactory, status func(string)) (*Engine, error) {
 	ctx, cancel := context.WithCancel(parent)
-	e := &Engine{api: api, ctx: ctx, cancel: cancel, peers: map[protocol.ID]*peer{}, channels: map[string]*peer{}, wake: make(chan struct{}, 1), started: time.Now(), lastSync: time.Now(), OnStatus: status}
+	e := &Engine{api: api, ctx: ctx, cancel: cancel, peers: map[protocol.ID]*peer{}, channels: map[string]*peer{}, wake: make(chan struct{}, 1), lastSync: time.Now(), OnStatus: status}
 	cleanup := func(err error) (*Engine, error) { e.Close(); return nil, err }
 	var err error
 	e.private, err = ecdh.X25519().GenerateKey(rand.Reader)
@@ -152,12 +153,14 @@ func Start(parent context.Context, api *API, network string, factory AdapterFact
 	}
 	e.nonce = make([]byte, 16)
 	rand.Read(e.nonce)
+	e.started = time.Now()
 	e.say("VPN подключён · " + e.session.Network.IP)
-	e.wg.Add(4)
+	e.wg.Add(5)
 	go func() { defer e.wg.Done(); e.receive() }()
 	go func() { defer e.wg.Done(); e.readAdapter() }()
 	go func() { defer e.wg.Done(); e.maintain() }()
 	go func() { defer e.wg.Done(); e.realtime() }()
+	go func() { defer e.wg.Done(); e.relayFallback() }()
 	return e, nil
 }
 func (e *Engine) say(s string) {
@@ -243,6 +246,9 @@ func (e *Engine) Status() []PeerStatus {
 				lat = p.latency
 			} else if e.relayReady {
 				route = "Relay"
+				if e.stream != nil {
+					route = "Relay TCP"
+				}
 				lat = p.latency
 			} else {
 				route = "Подключение"
@@ -258,7 +264,7 @@ func (e *Engine) sendRelay(p *peer, frame []byte) {
 	}
 	e.relaySequence++
 	wrapped := protocol.WrapRelay(e.self, e.relaySequence, e.key, frame)
-	e.conn.WriteToUDP(wrapped, e.relay)
+	e.writeRelay(wrapped)
 }
 func (e *Engine) route(p *peer, kind byte, payload []byte) {
 	frame, err := p.channel.Seal(kind, payload)
@@ -339,25 +345,6 @@ func (e *Engine) receive() {
 			return
 		}
 		b := buf[:n]
-		isRelay := remote.String() == e.relay.String()
-		if isRelay && len(b) == 68 && string(b[:4]) == "LLC1" && string(b[4:20]) == string(e.self[:]) && string(b[20:36]) == string(e.nonce) {
-			out := make([]byte, 100)
-			copy(out, "LLA1")
-			copy(out[4:68], b[4:68])
-			copy(out[68:], protocol.MAC(e.key, out[:68]))
-			e.conn.WriteToUDP(out, e.relay)
-			continue
-		}
-		if isRelay && len(b) == 68 && string(b[:4]) == "LLO1" && string(b[4:20]) == string(e.self[:]) && string(b[20:36]) == string(e.nonce) && protocol.CheckMAC(e.key, b[:36], b[36:]) {
-			e.mu.Lock()
-			e.relayReady = true
-			e.mu.Unlock()
-			select {
-			case e.wake <- struct{}{}:
-			default:
-			}
-			continue
-		}
 		if remote.String() == e.stun.String() && stun.Is(b) {
 			e.mu.Lock()
 			transaction := append([]byte{}, e.stunTransaction...)
@@ -369,53 +356,90 @@ func (e *Engine) receive() {
 			}
 			continue
 		}
-		h, err := protocol.Parse(b)
-		if err != nil {
-			continue
-		}
-		e.mu.Lock()
-		p := e.peers[h.Source]
-		if p == nil {
-			e.mu.Unlock()
-			continue
-		}
-		h, payload, err := p.channel.Open(b)
-		if err != nil {
-			e.mu.Unlock()
-			continue
-		}
-		switch h.Kind {
-		case protocol.Probe:
-			frame, err := p.channel.Seal(protocol.ProbeAck, payload)
-			if err == nil {
-				if isRelay {
-					e.sendRelay(p, frame)
-				} else {
-					e.conn.WriteToUDP(frame, remote)
-				}
-			}
-		case protocol.ProbeAck:
-			if string(payload) == string(p.probe) && !p.sent.IsZero() {
-				if !isRelay {
-					p.direct = remote
-					p.lastDirect = time.Now()
-					p.latency = time.Since(p.sent).Milliseconds()
-				} else if time.Since(p.lastDirect) >= 6*time.Second {
-					p.latency = time.Since(p.sent).Milliseconds()
-				}
-			}
-		case protocol.Data:
-			if e.lan.accepts(p, payload) {
-				if !isRelay {
-					p.direct = remote
-					p.lastDirect = time.Now()
-				}
-				e.adapter.Write(payload)
-			}
-		}
-		e.mu.Unlock()
+		e.handleFrame(b, remote)
 	}
 }
+
+// A nil remote denotes the authenticated relay stream, never a direct peer.
+// Both transports use the same LL* handshake, peer verification and IP checks.
+func (e *Engine) handleFrame(b []byte, remote *net.UDPAddr) {
+	isRelay := remote == nil || remote.Port == e.relay.Port && remote.IP.Equal(e.relay.IP)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.ctx.Err() != nil || (isRelay && (remote == nil) != (e.stream != nil)) {
+		return
+	}
+	if isRelay && len(b) == 68 {
+		if string(b[4:20]) != string(e.self[:]) || string(b[20:36]) != string(e.nonce) {
+			return
+		}
+		switch string(b[:4]) {
+		case "LLC1":
+			out := make([]byte, 100)
+			copy(out, "LLA1")
+			copy(out[4:68], b[4:68])
+			copy(out[68:], protocol.MAC(e.key, out[:68]))
+			e.writeRelay(out)
+		case "LLO1":
+			if !protocol.CheckMAC(e.key, b[:36], b[36:]) {
+				return
+			}
+			e.relayReady = true
+			if e.stream == nil {
+				e.lastUDPRelay = time.Now()
+			} else {
+				e.stream.confirmed = time.Now()
+			}
+			select {
+			case e.wake <- struct{}{}:
+			default:
+			}
+		}
+		return
+	}
+	h, err := protocol.Parse(b)
+	if err != nil {
+		return
+	}
+	p := e.peers[h.Source]
+	if p == nil {
+		return
+	}
+	h, payload, err := p.channel.Open(b)
+	if err != nil {
+		return
+	}
+	switch h.Kind {
+	case protocol.Probe:
+		frame, err := p.channel.Seal(protocol.ProbeAck, payload)
+		if err == nil {
+			if isRelay {
+				e.sendRelay(p, frame)
+			} else {
+				e.conn.WriteToUDP(frame, remote)
+			}
+		}
+	case protocol.ProbeAck:
+		if string(payload) == string(p.probe) && !p.sent.IsZero() {
+			if !isRelay {
+				p.direct = remote
+				p.lastDirect = time.Now()
+				p.latency = time.Since(p.sent).Milliseconds()
+			} else if time.Since(p.lastDirect) >= 6*time.Second {
+				p.latency = time.Since(p.sent).Milliseconds()
+			}
+		}
+	case protocol.Data:
+		if e.lan.accepts(p, payload) {
+			if !isRelay {
+				p.direct = remote
+				p.lastDirect = time.Now()
+			}
+			e.adapter.Write(payload)
+		}
+	}
+}
+
 func (e *Engine) maintain() {
 	probeTick := time.NewTicker(2 * time.Second)
 	helloTick := time.NewTicker(10 * time.Second)
@@ -465,11 +489,7 @@ func (e *Engine) maintain() {
 	}
 }
 func (e *Engine) hello() {
-	out := make([]byte, 36)
-	copy(out, "LLH1")
-	copy(out[4:20], e.self[:])
-	copy(out[20:36], e.nonce)
-	e.conn.WriteToUDP(out, e.relay)
+	e.udpHello()
 	request, err := stun.Request()
 	if err == nil {
 		e.mu.Lock()
@@ -536,7 +556,7 @@ func (e *Engine) realtime() {
 			continue
 		}
 		address := strings.Replace(strings.Replace(e.api.Base, "https://", "wss://", 1), "http://", "ws://", 1) + "/ws"
-		d := websocket.Dialer{HandshakeTimeout: 10 * time.Second, TLSClientConfig: e.api.http.Transport.(*http.Transport).TLSClientConfig}
+		d := e.api.websocketDialer()
 		conn, _, err := d.DialContext(e.ctx, address, http.Header{"Authorization": []string{"Bearer " + token}})
 		if err == nil {
 			backoff = time.Second

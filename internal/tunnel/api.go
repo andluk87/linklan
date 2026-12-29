@@ -33,6 +33,8 @@ type WindowState struct {
 }
 
 type Config struct {
+	Proxy                                    ProxyConfig
+	CheckUpdates                             bool
 	Server, Email, DeviceName                string
 	Theme                                    string
 	Language                                 string
@@ -163,7 +165,7 @@ func NewAPI(store *Store, server, email string) (*API, error) {
 		return nil, fmt.Errorf("Адрес сервера должен содержать только домен и порт")
 	}
 	u.Path = "/api"
-	a := &API{Base: u.String(), profileKey: u.String() + "|" + strings.ToLower(strings.TrimSpace(email)), store: store, http: &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13}}}}
+	a := &API{Base: u.String(), profileKey: u.String() + "|" + strings.ToLower(strings.TrimSpace(email)), store: store, http: &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{Proxy: store.Proxy, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13}}}}
 	return a, nil
 }
 
@@ -273,6 +275,13 @@ func (a *API) raw(ctx context.Context, method, path, token string, body, out any
 	}
 	resp, e := a.http.Do(r)
 	if e != nil {
+		if a.store.Snapshot().Proxy.Host != "" {
+			return fmt.Errorf("Не удалось связаться с сервером через прокси")
+		}
+		// url.Error includes the full path, which can contain an invitation.
+		if _, ok := e.(*url.Error); ok {
+			return fmt.Errorf("Не удалось связаться с сервером")
+		}
 		return fmt.Errorf("Не удалось связаться с сервером: %w", e)
 	}
 	defer resp.Body.Close()

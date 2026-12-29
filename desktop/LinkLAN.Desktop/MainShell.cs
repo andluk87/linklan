@@ -29,7 +29,7 @@ public sealed class MainShell
         Menu("SettingsMenu", () => OpenSettings()); Menu("ChangeNameMenu", BeginRename); Menu("FirewallMenu", async () => { if (Dialog.Confirm(this, VM.L["Исключения брандмауэра…"], VM.L["Разрешить LinkLAN в брандмауэре Windows?"])) await Run("firewall"); }); Menu("AdminMenu", Admin); Menu("ExitMenu", async () => await Quit()); Menu("CreateMenu", () => Dialogs.Network(this, true)); Menu("JoinMenu", () => Dialogs.Network(this, false));
         Menu("DocsMenu", Help);
         Menu("SupportMenu", () => Open(ProjectUrl + "/issues"));
-        Menu("UpdatesMenu", () => Open(ProjectUrl + "/releases/latest"));
+        Menu("UpdatesMenu", async () => await CheckUpdates(true));
         Menu("AboutMenu", () => Dialogs.AboutWindow(this).ShowDialog());
         Menu("LogMenu", () =>
         {
@@ -71,6 +71,46 @@ public sealed class MainShell
         poll.Tick += async (_, _) => await Refresh(); save.Tick += async (_, _) => { save.Stop(); await SaveWindow(); }; SystemEvents.UserPreferenceChanged += ThemeChanged;
     }
     internal const string ProjectUrl = "https://github.com/andluk87/linklan";
+    DateTime nextUpdateCheck = DateTime.MinValue;
+    string notifiedVersion = "";
+    bool checking;
+    async Task CheckUpdates(bool interactive)
+    {
+        if (checking || Exiting || (!interactive && (Preview || !VM.Settings.CheckUpdates || DateTime.UtcNow < nextUpdateCheck))) return;
+        checking = true;
+        nextUpdateCheck = DateTime.UtcNow.AddDays(1);
+        var item = Find<MenuItem>("UpdatesMenu");
+        item.IsEnabled = false;
+        var l = VM.L;
+        try
+        {
+            var result = await Engine.Call("check-updates");
+            if (Exiting) return;
+            var version = result.GetProperty("version").GetString();
+            if (result.GetProperty("newer").GetBoolean())
+            {
+                var message = string.Format(l["Доступна версия LinkLAN {0}"], version);
+                if (interactive)
+                {
+                    if (Dialog.Confirm(this, l["Обновления"], message + ". " + l["Открыть страницу загрузки?"]))
+                        Open(ProjectUrl + "/releases/latest");
+                }
+                else if (VM.Settings.CheckUpdates && notifiedVersion != version)
+                {
+                    tray?.Notify(l["Обновления"], message, VM.Settings);
+                    notifiedVersion = version ?? "";
+                }
+            }
+            else if (interactive) Dialog.Message(this, l["Обновления"], l["У вас последняя версия LinkLAN."] + "  " + VM.State.Version);
+        }
+        catch (Exception)
+        {
+            if (interactive && !Exiting && Dialog.Confirm(this, l["Обновления"], l["Не удалось проверить обновления"] + ". " + l["Открыть страницу загрузки?"]))
+                Open(ProjectUrl + "/releases/latest");
+        }
+        finally { item.IsEnabled = true; checking = false; }
+    }
+
     void Help() => Open(ProjectUrl + "#readme");
 
     void Shortcut(object sender, KeyEventArgs e)
@@ -113,10 +153,68 @@ public sealed class MainShell
     public void Restore() { Window.Show(); Window.ShowInTaskbar = true; Window.WindowState = WindowState.Normal; Window.Activate(); }
     public void Hide() { if (Preview || tray?.Available != true) { Window.WindowState = WindowState.Minimized; return; } Window.Hide(); Window.ShowInTaskbar = false; }
     public async Task Quit() { if (Exiting) return; Exiting = true; Window.IsEnabled = false; poll.Stop(); save.Stop(); await SaveWindow(); Lifetime.Cancel(); SystemEvents.UserPreferenceChanged -= ThemeChanged; tray?.Dispose(); settings?.Close(); await Engine.DisposeAsync(); Window.Close(); Application.Current.Shutdown(); }
-    public async Task Refresh(bool initial = false) { if (polling || Exiting) return; polling = true; try { var state = await Engine.State(); VM.Apply(state); if (Appearance.Apply(state.Settings.Theme)) VM.RefreshAppearance(); if (ready && !Preview && state.Connected != lastConnected) { Notify(state.Connected ? VM.L["В сети"] : VM.L["Не в сети"], VM.ComputerName + " · " + VM.OwnIp); lastConnected = state.Connected; } if (ready && !Preview && state.Error != "" && state.Error != notifiedError) { Notify(VM.L["Ошибка подключения"], state.Error); notifiedError = state.Error; } if (state.Error == "") notifiedError = ""; tray?.Update(VM.Badge); } catch (Exception e) { if (initial) throw; if (Exiting) return; poll.Stop(); Dialog.Message(this, VM.L["Ошибка запуска"], e.Message); await Quit(); } finally { polling = false; } }
+    public async Task Refresh(bool initial = false)
+    {
+        if (polling || Exiting) return;
+        polling = true;
+        try
+        {
+            var state = await Engine.State();
+            var previous = VM.State;
+            if (state.Revision < previous.Revision) return;
+            VM.Apply(state);
+            if (Appearance.Apply(state.Settings.Theme)) VM.RefreshAppearance();
+            if (ready && !Preview)
+            {
+                if (state.Connected != lastConnected)
+                {
+                    Notify(state.Connected ? VM.L["В сети"] : VM.L["Не в сети"], VM.ComputerName + " · " + VM.OwnIp);
+                    lastConnected = state.Connected;
+                }
+                if (state.Error != "" && state.Error != notifiedError)
+                {
+                    Notify(VM.L["Ошибка подключения"], VM.L[state.Error]);
+                    notifiedError = state.Error;
+                }
+                if (state.Error == "") notifiedError = "";
+                if (MembershipChange(previous, state) is { } notice)
+                    Notify(VM.L[notice.Title], notice.Message);
+                if (state.Settings.CheckUpdates && DateTime.UtcNow >= nextUpdateCheck) _ = CheckUpdates(false);
+            }
+            tray?.Update(VM.Badge);
+        }
+        catch (Exception e)
+        {
+            if (initial) throw;
+            if (Exiting) return;
+            poll.Stop();
+            Dialog.Message(this, VM.L["Ошибка запуска"], e.Message);
+            await Quit();
+        }
+        finally { polling = false; }
+    }
+
+    internal static (string Title, string Message)? MembershipChange(PublicState previous, PublicState current)
+    {
+        if (previous.Revision >= current.Revision || !previous.ApiReady || previous.DeviceId != current.DeviceId ||
+            previous.Settings.Server != current.Settings.Server) return null;
+        foreach (var network in current.Networks)
+        {
+            var old = previous.Networks.FirstOrDefault(n => n.Id == network.Id);
+            if (old == null) continue;
+            if (old.Status == "pending" && network.CanConnect)
+                return ("Заявка одобрена", network.Name);
+            if (network.OwnerId != current.UserId || !network.CanConnect) continue;
+            var request = network.Peers.FirstOrDefault(p => p.Status == "pending" &&
+                !old.Peers.Any(o => o.Status == "pending" && o.Id == p.Id));
+            if (request != null) return ("Новая заявка в сеть", network.Name + " · " + request.Name);
+        }
+        return null;
+    }
+
     void Notify(string title, string message) { if ((DateTime.UtcNow - lastNotice).TotalSeconds < 30) return; lastNotice = DateTime.UtcNow; tray?.Notify(title, message, VM.Settings); }
     void ThemeChanged(object sender, UserPreferenceChangedEventArgs e) { if (Exiting) return; Window.Dispatcher.BeginInvoke(() => { if (Appearance.Apply(VM.Settings.Theme)) VM.RefreshAppearance(); }); }
-    public async Task<JsonElement?> Run(string method, object? parameters = null) { try { var result = await Engine.Call(method, parameters); await Refresh(); return result; } catch (Exception e) { Dialog.Message(this, VM.L["Ошибка"], e.Message); return null; } }
+    public async Task<JsonElement?> Run(string method, object? parameters = null) { try { var result = await Engine.Call(method, parameters); await Refresh(); return result; } catch (Exception e) { Dialog.Message(this, VM.L["Ошибка"], VM.L[e.Message]); return null; } }
     public async Task Patch(object patch) { await Engine.Call("settings", patch); await Refresh(); }
     public async Task Power()
     {
@@ -138,6 +236,18 @@ public sealed class MainShell
     internal static NodeVM? NodeAt(object source) =>
         Ancestor<TreeViewItem>(source as DependencyObject)?.DataContext as NodeVM;
 
+    static string? ViewerPath()
+    {
+        foreach (var folder in new[] { Environment.SpecialFolder.ProgramFilesX86, Environment.SpecialFolder.ProgramFiles })
+        {
+            string root = Environment.GetFolderPath(folder);
+            if (!Path.IsPathFullyQualified(root)) continue;
+            string file = Path.Combine(root, "Radmin Viewer 3", "Radmin.exe");
+            if (File.Exists(file)) return file;
+        }
+        return null;
+    }
+
     internal ContextMenu Context(NodeVM node)
     {
         var menu = new ContextMenu();
@@ -153,10 +263,29 @@ public sealed class MainShell
             Add(menu, "Копировать имя", () => Copy(node.Name));
             Add(menu, "Свойства", () => Dialog.Message(this, l["Свойства"] + ": " + node.Name,
                 l["Имя сети"] + ": " + node.Name + "\nID: " + id + "\n" + l["Подсеть"] + ": " + node.Network.Subnet +
-                "\n" + l["IP-адрес"] + ": " + node.Network.Ip + "\n" + l["Доступ"] + ": " + node.Network.Mode +
+                "\n" + l["IP-адрес"] + ": " + node.Network.Ip + "\n" + l["Доступ"] + ": " + l[node.Network.Mode switch { "password" => "По паролю", "invite" => "По приглашению", "approval" => "По заявке", _ => "Только для участников" }] + (node.Network.GameListed ? "\n" + l["Опубликована в игровых сетях"] : "") +
                 (node.AccessLabel == "" ? "" : "\n" + l["Статус"] + ": " + node.AccessLabel)));
             Add(menu, "Обновить", async () => await Run("refresh"));
-            if (owner) Add(menu, "Создать приглашение…", async () =>
+            if (owner && node.Network.CanConnect)
+            {
+                menu.Items.Add(new Separator());
+                Add(menu, "Переименовать сеть…", () => ClientOptions.NetworkEditor(this, node.Network, false).ShowDialog());
+                if (node.Network.Mode == "password")
+                    Add(menu, "Изменить пароль сети…", () => ClientOptions.NetworkEditor(this, node.Network, true).ShowDialog());
+                if (node.Network.Mode == "approval")
+                {
+                    bool publish = !node.Network.GameListed;
+                    string action = publish ? "Опубликовать в игровых сетях…" : "Скрыть из игровых сетей…";
+                    string question = publish ? "Показать сеть «{0}» всем пользователям этого сервера? Вступление по заявке." :
+                        "Убрать сеть «{0}» из каталога? Участники сохранят доступ.";
+                    Add(menu, action, async () =>
+                    {
+                        if (Dialog.Confirm(this, l[action], string.Format(l[question], node.Name)))
+                            await Run("listing", new { networkId = id, listed = publish });
+                    });
+                }
+            }
+            if (owner && !node.Network.GameListed) Add(menu, "Создать приглашение…", async () =>
             {
                 var result = await Run("invite", new { networkId = id });
                 if (result is JsonElement token && token.ValueKind == JsonValueKind.String)
@@ -176,7 +305,7 @@ public sealed class MainShell
         bool hasIp = System.Net.IPAddress.TryParse(node.Ip, out var address) &&
             address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork;
         string ip = address?.ToString() ?? "";
-        bool Active() => !Preview && VM.Connected && VM.State.ActiveNetworkId == id && hasIp &&
+        bool Active() => !Preview && VM.Connected && VM.State.ActiveNetworkId == id && hasIp && node.Network.CanConnect && node.Peer?.Status == "approved" &&
             node.Ip == ip && VM.Networks.Any(n => n.Id == id && n.Children.Contains(node));
         Add(menu, "Копировать IP-адрес", () => Copy(node.Ip), hasIp);
         Add(menu, "Копировать имя", () => Copy(node.Name));
@@ -184,6 +313,20 @@ public sealed class MainShell
         Add(menu, "Пинг", () => { if (Active()) Launch("ping.exe", "-t", "-S", node.Network.Ip, ip); }, Active());
         Add(menu, "Общие папки", () => { if (Active()) Open("\\\\" + ip); }, Active());
         menu.Items.Add(new Separator());
+        // Offer Viewer actions only when the optional standalone client is installed.
+        if (ViewerPath() is string viewer)
+        {
+            void ViewerAction(string label, params string[] mode)
+            {
+                Add(menu, label, () =>
+                {
+                    if (Active() && File.Exists(viewer)) Launch(viewer, ["/connect:" + ip, .. mode]);
+                }, Active());
+            }
+            ViewerAction("Полное управление");
+            ViewerAction("Только просмотр", "/view");
+            ViewerAction("Передача файлов", "/file");
+        }
         Add(menu, "Удалённый рабочий стол", () => { if (Active()) Launch("mstsc.exe", "/v:" + ip); }, Active());
         menu.Items.Add(new Separator());
         Add(menu, "Свойства", () => Dialogs.Properties(this, node));

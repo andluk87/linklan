@@ -31,7 +31,7 @@ func (s *Server) adminSettings(w http.ResponseWriter, r *http.Request) error {
 func (s *Server) admission(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
-		if path == "/auth/register" || path == "/auth/device" || (r.Method == "POST" && (path == "/networks" || strings.HasSuffix(path, "/join") || strings.HasSuffix(path, "/session"))) {
+		if path == "/auth/register" || path == "/auth/device" || (r.Method == "POST" && (path == "/networks" || path == "/game-networks" || strings.HasSuffix(path, "/join") || strings.HasSuffix(path, "/session"))) {
 			b, e := s.readSettings(r.Context())
 			if e != nil {
 				output(w, 503, map[string]string{"error": "Настройки недоступны"})

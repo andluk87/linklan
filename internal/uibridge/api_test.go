@@ -84,6 +84,49 @@ func TestUICommandsUseAuthenticatedAPIAndKeepSavedServerOnFailure(t *testing.T) 
 				t.Errorf("incorrect network payload %#v", body)
 			}
 			json.NewEncoder(w).Encode(network)
+		case "/api/game-networks", "/api/game-networks/network-1/join":
+			if r.Method == "GET" {
+				if r.URL.Query().Get("q") == "legacy" {
+					http.NotFound(w, r)
+					return
+				}
+				if r.URL.Query().Get("q") != "games & friends" {
+					t.Error("game search was not escaped")
+				}
+				json.NewEncoder(w).Encode([]model.Network{{ID: network.ID, Name: network.Name, MaxMembers: 32, Members: 4, OwnerID: "private-owner"}})
+				return
+			}
+			var body map[string]any
+			json.NewDecoder(r.Body).Decode(&body)
+			if body["device_id"] != "device" || body["password"] != nil || body["token"] != nil {
+				t.Error("wrong credentials in game request")
+			}
+			if r.URL.Path == "/api/game-networks" && (body["mode"] != "approval" || body["game_listed"] != true || body["name"] != network.Name) {
+				t.Error("creation did not request listing explicitly")
+			}
+			network.GameListed = true
+			json.NewEncoder(w).Encode(network)
+		case "/api/networks/network-1/listing", "/api/networks/network-1/password", "/api/networks/network-1/rename":
+			var body map[string]any
+			json.NewDecoder(r.Body).Decode(&body)
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/listing"):
+				if body["game_listed"] != false {
+					t.Error("unlisting changed consent")
+				}
+				network.GameListed = false
+				json.NewEncoder(w).Encode(body)
+				return
+			case strings.HasSuffix(r.URL.Path, "/password"):
+				if body["password"] != password || len(body) != 1 {
+					t.Error("wrong password payload")
+				}
+			case strings.HasSuffix(r.URL.Path, "/rename"):
+				if body["name"] != "Renamed network" {
+					t.Error("wrong rename payload")
+				}
+			}
+			json.NewEncoder(w).Encode(map[string]bool{"ok": true})
 		case "/api/invite":
 			json.NewEncoder(w).Encode(map[string]string{"token": "invitation-token"})
 		case "/api/invite/invitation-token":
@@ -154,6 +197,27 @@ func TestUICommandsUseAuthenticatedAPIAndKeepSavedServerOnFailure(t *testing.T) 
 	call("join", map[string]string{"invite": "invitation-token"})
 	if seen["POST /api/networks/network-1/join"] != 2 {
 		t.Fatal("explicit or legacy invitation failed")
+	}
+	games := call("games", map[string]string{"query": "games & friends"}).([]game)
+	if len(games) != 1 || games[0].MaxMembers != 32 || games[0].Members != 4 {
+		t.Fatal(games)
+	}
+	if _, err := c.Handle("games", json.RawMessage(`{"query":"legacy"}`)); err == nil || err.Error() != "Сервер не поддерживает игровые сети" || c.State().Error != "" {
+		t.Fatal("search failure contaminated connection status")
+	}
+	call("create", map[string]string{"mode": "game", "name": "Friends", "password": "stale"})
+	call("join", map[string]string{"mode": "game", "networkId": network.ID, "invite": "stale"})
+	if c.State().Wanted || !c.State().Networks[0].GameListed {
+		t.Fatal("pending game activated or listing lost")
+	}
+	call("listing", map[string]any{"networkId": network.ID, "listed": false})
+	if c.State().Networks[0].GameListed {
+		t.Fatal("listing change not reflected")
+	}
+	call("rename-network", map[string]string{"networkId": network.ID, "name": "Renamed network"})
+	call("network-password", map[string]string{"networkId": network.ID, "password": password, "confirm": password})
+	if _, err := c.Handle("network-password", json.RawMessage(`{"networkId":"network-1","password":"does-not-match"}`)); err == nil || seen["POST /api/networks/network-1/password"] != 1 {
+		t.Fatal("missing confirmation sent")
 	}
 	c.activeID, c.wanted = "refused", true
 	if err := store.Update(func(cfg *tunnel.Config) { cfg.NetworkID = "refused"; cfg.AutoConnect = true }); err != nil {

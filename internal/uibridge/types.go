@@ -5,6 +5,11 @@ package uibridge
 import "linklan/internal/tunnel"
 
 type Settings struct {
+	CheckUpdates        bool               `json:"checkUpdates"`
+	ProxyHost           string             `json:"proxyHost"`
+	ProxyPort           int                `json:"proxyPort"`
+	ProxyUser           string             `json:"proxyUser"`
+	ProxyPasswordSaved  bool               `json:"proxyPasswordSaved"`
 	Server              string             `json:"server"`
 	DeviceName          string             `json:"deviceName"`
 	Theme               string             `json:"theme"`
@@ -44,6 +49,7 @@ type Network struct {
 	Mode        string `json:"mode"`
 	Status      string `json:"status"`
 	Blocked     bool   `json:"blocked"`
+	GameListed  bool   `json:"gameListed"`
 	MaxMembers  int    `json:"maxMembers"`
 	Peers       []Peer `json:"peers"`
 }
@@ -65,6 +71,7 @@ type State struct {
 	Networks        []Network `json:"networks"`
 }
 type Preferences struct {
+	CheckUpdates  *bool               `json:"checkUpdates"`
 	Theme         *string             `json:"theme"`
 	Language      *string             `json:"language"`
 	AutoConnect   *bool               `json:"autoConnect"`
@@ -84,5 +91,10 @@ func option(v *bool, otherwise bool) bool {
 	return *v
 }
 func publicSettings(c tunnel.Config) Settings {
-	return Settings{c.Server, c.DeviceName, c.Theme, c.Language, c.AutoConnect, option(c.StartAtLogon, true), option(c.StartInTray, true), option(c.NotifyDesktop, true), option(c.NotifySound, true), option(c.RespectFocus, true), c.FirewallAllowed, c.Window, c.WindowDIP, c.WindowLayoutVersion, c.ExpandedNetworks}
+	return Settings{
+		CheckUpdates: c.CheckUpdates, ProxyHost: c.Proxy.Host, ProxyPort: c.Proxy.Port, ProxyUser: c.Proxy.User, ProxyPasswordSaved: c.Proxy.Password != "",
+		Server: c.Server, DeviceName: c.DeviceName, Theme: c.Theme, Language: c.Language, AutoConnect: c.AutoConnect,
+		StartAtLogon: option(c.StartAtLogon, true), StartInTray: option(c.StartInTray, true), NotifyDesktop: option(c.NotifyDesktop, true), NotifySound: option(c.NotifySound, true),
+		RespectFocus: option(c.RespectFocus, true), FirewallAllowed: c.FirewallAllowed, Window: c.Window, WindowDIP: c.WindowDIP, WindowLayoutVersion: c.WindowLayoutVersion, Expanded: c.ExpandedNetworks,
+	}
 }

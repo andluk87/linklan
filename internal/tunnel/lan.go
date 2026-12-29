@@ -88,6 +88,9 @@ func (e *Engine) forwardIPv4(packet []byte) {
 	dst := netip.AddrFrom4(destination)
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.ctx.Err() != nil {
+		return
+	}
 	if destination[3] != 255 && !dst.IsMulticast() {
 		for _, p := range e.peers {
 			if p.ip == dst {

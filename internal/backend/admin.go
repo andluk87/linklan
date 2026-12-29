@@ -150,7 +150,11 @@ func (s *Server) adminBlock(w http.ResponseWriter, r *http.Request) error {
 	default:
 		return bad("Некорректный тип объекта")
 	}
-	result, e := s.db.Exec(r.Context(), `UPDATE `+table+` SET blocked=$1 WHERE id=$2`, b.Blocked, b.ID)
+	query := `UPDATE ` + table + ` SET blocked=$1 WHERE id=$2`
+	if b.Kind == "network" && b.Blocked {
+		query = `UPDATE networks SET blocked=$1,game_listed=false WHERE id=$2`
+	}
+	result, e := s.db.Exec(r.Context(), query, b.Blocked, b.ID)
 	if e != nil {
 		return e
 	}

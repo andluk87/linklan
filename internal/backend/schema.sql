@@ -60,3 +60,8 @@ CREATE TABLE IF NOT EXISTS server_settings (
 );
 INSERT INTO server_settings(id) VALUES(true) ON CONFLICT DO NOTHING;
 INSERT INTO schema_version VALUES (3) ON CONFLICT DO NOTHING;
+-- Existing networks, including approval-only networks, stay unlisted.
+ALTER TABLE networks ADD COLUMN IF NOT EXISTS game_listed boolean NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS game_networks_by_name ON networks(lower(name),id)
+ WHERE game_listed AND mode='approval' AND NOT blocked;
+INSERT INTO schema_version VALUES (4) ON CONFLICT DO NOTHING;

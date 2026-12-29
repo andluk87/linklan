@@ -146,7 +146,7 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) error {
 	}
 	s.redis.Del(r.Context(), "endpoint:"+id)
 	s.db.Exec(r.Context(), `UPDATE devices SET last_seen=now() WHERE id=$1`, id)
-	peers, e := s.peerList(r.Context(), n.ID)
+	peers, e := s.peerList(r.Context(), n.ID, who(r).User.ID)
 	if e != nil {
 		return e
 	}
@@ -207,8 +207,16 @@ func (s *Server) disconnect(w http.ResponseWriter, r *http.Request) error {
 	output(w, 200, map[string]bool{"ok": true})
 	return nil
 }
-func (s *Server) peerList(ctx context.Context, network string) ([]model.Peer, error) {
-	rows, e := s.db.Query(ctx, `SELECT d.id::text,d.user_id::text,d.name,u.name,COALESCE(host(m.virtual_ip),''),d.public_key,m.status,d.last_seen,d.version FROM network_members m JOIN devices d ON d.id=m.device_id JOIN users u ON u.id=d.user_id WHERE m.network_id=$1 AND m.status<>'blocked' AND NOT d.blocked AND NOT u.blocked ORDER BY m.joined_at`, network)
+
+// Apply the same visibility rules to the member list, desktop snapshot and
+// tunnel startup. Pending requests are private to the owner and applicant.
+func (s *Server) peerList(ctx context.Context, network, user string) ([]model.Peer, error) {
+	rows, e := s.db.Query(ctx, `
+		SELECT d.id::text,d.user_id::text,d.name,u.name,COALESCE(host(m.virtual_ip),''),d.public_key,m.status,d.last_seen,d.version
+		FROM network_members m JOIN devices d ON d.id=m.device_id JOIN users u ON u.id=d.user_id
+		WHERE m.network_id=$1 AND m.status<>'blocked' AND NOT d.blocked AND NOT u.blocked
+		  AND (m.status='approved' OR d.user_id=$2 OR EXISTS (SELECT 1 FROM networks WHERE id=$1 AND owner_id=$2))
+		ORDER BY m.joined_at`, network, user)
 	if e != nil {
 		return nil, e
 	}
@@ -259,17 +267,10 @@ func (s *Server) members(w http.ResponseWriter, r *http.Request) error {
 	if e := s.member(r.Context(), who(r).User.ID, id, false); e != nil {
 		return e
 	}
-	out, e := s.peerList(r.Context(), id)
+	out, e := s.peerList(r.Context(), id, who(r).User.ID)
 	if e != nil {
 		return e
 	}
-	isOwner := s.member(r.Context(), who(r).User.ID, id, true) == nil
-	filtered := []model.Peer{}
-	for _, p := range out {
-		if isOwner || p.Status == "approved" || p.UserID == who(r).User.ID {
-			filtered = append(filtered, p)
-		}
-	}
-	output(w, 200, filtered)
+	output(w, 200, out)
 	return nil
 }

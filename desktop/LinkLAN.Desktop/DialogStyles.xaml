@@ -168,7 +168,8 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="RadioButton">
-          <Border x:Name="Tab" Padding="8,2" Background="{DynamicResource IdleTab}" CornerRadius="5,5,0,0">
+          <Border x:Name="Tab" Padding="7,1" Background="{DynamicResource IdleTab}" CornerRadius="5,5,0,0"
+                  BorderThickness="1" BorderBrush="Transparent">
             <TextBlock Text="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}" VerticalAlignment="Center"/>
           </Border>
           <ControlTemplate.Triggers>
@@ -176,6 +177,50 @@
             <Trigger Property="IsChecked" Value="True">
               <Setter TargetName="Tab" Property="Background" Value="{DynamicResource Panel}"/>
               <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="Tab" Property="BorderBrush" Value="{DynamicResource Action}"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <DataTemplate x:Key="GameNetwork">
+    <DockPanel ToolTip="{Binding Name}">
+      <Border x:Name="Count" MinWidth="42" Background="{DynamicResource Action}" Margin="0,0,6,0"
+              CornerRadius="8" Padding="5,0">
+        <TextBlock Text="{Binding Occupancy}" FontSize="11" Foreground="White" HorizontalAlignment="Center"/>
+      </Border>
+      <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Text}"/>
+    </DockPanel>
+    <DataTemplate.Triggers>
+      <DataTrigger Binding="{Binding Full}" Value="True">
+        <Setter TargetName="Count" Property="Background" Value="#BA483B"/>
+      </DataTrigger>
+    </DataTemplate.Triggers>
+  </DataTemplate>
+
+  <Style x:Key="GameItem" TargetType="ListBoxItem">
+    <Setter Property="AutomationProperties.Name" Value="{Binding Description}"/>
+    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ListBoxItem">
+          <Border x:Name="Row" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" Padding="5,1">
+            <ContentPresenter VerticalAlignment="Center"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="Row" Property="Background" Value="{DynamicResource Hover}"/>
+            </Trigger>
+            <Trigger Property="IsSelected" Value="True">
+              <Setter TargetName="Row" Property="Background" Value="{DynamicResource Selection}"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource Accent}"/>
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
