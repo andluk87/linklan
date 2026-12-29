@@ -345,9 +345,12 @@ public static class UiChecks
                 Assert(refresh.IsEnabled && list.Items.Count == count && (count == 0) == (status.Text.Length > 0),
                     $"unexpected games for '{search.Text}': {list.Items.Count}, {status.Text}");
             }
-            Assert(!name.IsVisible && !ById<TextBox>(dialog, "NetworkInviteCode").IsVisible &&
-                search.IsVisible && list.IsVisible && dialog.ActualWidth > width, "game directory overlaps private fields");
             await Results(2);
+            var code = ById<TextBox>(dialog, "NetworkInviteCode");
+            Assert(!name.IsVisible && !code.IsVisible, $"private form still visible: name={name.IsVisible}, code={code.IsVisible}");
+            Assert(search.IsVisible && list.IsVisible, $"game directory hidden: search={search.IsVisible}, list={list.IsVisible}");
+            Assert(Near(dialog.ActualWidth, 490) && dialog.ActualWidth > width,
+                $"unexpected directory width: initial={width}, now={dialog.ActualWidth}, frame={((FrameworkElement)dialog.Content).ActualWidth}");
             Assert(Descendants<TextBlock>(list).Any(t => t.Text == "7/32"), "game member count missing");
             list.SelectedIndex = 0;
             Assert(submit.IsEnabled, "cannot request membership in selected game");

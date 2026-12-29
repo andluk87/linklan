@@ -510,6 +510,12 @@ public static class Dialogs
         var vm = shell.VM;
         var l = vm.L;
         var d = new Dialog(shell, l[create ? "Создать сеть" : "Присоединиться к сети"], 360);
+        // Change width and height in the same WPF layout pass. Setting the
+        // native window width while SizeToContent updates its height can
+        // restore the previous width on the next WM_SIZE.
+        var frame = (FrameworkElement)d.Window.Content;
+        frame.Width = 360;
+        d.Window.SizeToContent = SizeToContent.WidthAndHeight;
         d.Content.Margin = new Thickness(10, 6, 10, 10);
         d.Footer.Margin = new Thickness(10, 0, 10, 6);
         var tabs = new WrapPanel();
@@ -642,7 +648,7 @@ public static class Dialogs
                 invite!.IsEnabled = byCode;
                 form.IsEnabled = byPassword;
                 form.Visibility = byPassword ? Visibility.Visible : Visibility.Collapsed;
-                d.Window.Width = byGame ? 490 : 360;
+                frame.Width = byGame ? 490 : 360;
                 approval.Visibility = byGame ? Visibility.Visible : Visibility.Collapsed;
                 submit.Content = l[byGame ? "Подать заявку" : "Присоединиться"];
                 browser!.Visibility = byGame ? Visibility.Visible : Visibility.Collapsed;
