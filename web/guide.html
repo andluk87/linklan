@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LinkLAN · Запуск и подключение</title><link rel="stylesheet" href="/style.css"><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23152720'/%3E%3Ctext x='8' y='24' fill='%23d6f780' font-size='24'%3EL%3C/text%3E%3C/svg%3E"></head>
 <body><header class="header wrap"><a class="brand" href="/"><span class="mark">L↗</span>LinkLAN</a><a href="/#download">Скачать ↗</a></header>
-<main class="guide wrap"><span class="eyebrow">ДОКУМЕНТАЦИЯ / 0.7.5</span><h1>Ваш сервер.<br>Ваша сеть.</h1>
+<main class="guide wrap"><span class="eyebrow">ДОКУМЕНТАЦИЯ / 0.7.6</span><h1>Ваш сервер.<br>Ваша сеть.</h1>
 <p>Для сервера нужны Docker Engine, Compose v2 с Linux-контейнерами и Python 3. На компьютерах участников нужен Windows 10 или 11 x64. В клиент уже включён .NET.</p>
 <h2>1. Подготовьте сервер</h2>
 <p>Распакуйте исходники. В каталоге проекта выполните <code>python3 scripts/init-env.py</code>. В файле <code>.env</code> укажите доступные снаружи адреса и порты вашего сервера.</p>
@@ -25,14 +25,12 @@ docker compose up -d --build</code></pre>
 <li>После одобрения подключитесь кнопкой питания. Для переключения между сетями выберите «Подключиться» в контекстном меню нужной сети. Одновременно активна одна сеть.</li>
 </ol>
 <p>Скопируйте IP другого компьютера для подключения к игре или сервису. Полоски показывают задержку ICMP. Четыре означают до 50 мс, три до 100 мс, две до 200 мс, одна больше 200 мс. Серые полоски означают, что измерения ещё нет или ПК не ответил. Крестик означает, что ПК не в сети.</p>
-<h2>3. Обновите клиент и сервер</h2>
-<p>Для обновления клиента выберите «Система → Выход» и замените все файлы программы. Запускайте её от того же пользователя Windows и сохраните <code>%APPDATA%\LinkLAN\profile.dpapi</code>. Клиент совместим с API от 0.2.0. Для исправлений управления участниками в нескольких сетях также обновите API до 0.7.5.</p>
-<p>Перед обновлением сервера сделайте резервные копии каталога проекта и PostgreSQL. Распакуйте архив обновления в каталог проекта. Сохраните свои настройки Compose, сертификаты и токен. Для стандартного развёртывания выполните следующие команды.</p>
-<pre><code>cp LinkLAN-update-v0.7.5.zip web/downloads/
-docker compose up -d --no-deps --build api
-docker compose restart web</code></pre>
-<p>Включите во все команды те же файлы Compose, с которыми запускали сервер. Для обновления только сайта и загрузок пропустите пересборку API. В режиме API без сайта пропустите команды для web. Проверьте версию и состояние API по адресу <code>/api/health</code>.</p>
-<p><a class="button primary" href="/downloads/LinkLAN-update-v0.7.5.zip" download>Скачать архив обновления ↓</a></p>
+<h2>3. Обновите клиент</h2>
+<p>Для перехода с 0.7.5 на 0.7.6 достаточно обновить клиент Windows. Сервер, relay и база данных остаются без изменений. Клиент совместим с API от 0.2.0.</p>
+<p>Выберите «Система → Выход». Распакуйте <a href="/downloads/LinkLAN-Windows-x64-v0.7.6.zip" download>полный ZIP клиента</a> в отдельную папку и запустите <code>LinkLAN.exe</code> под прежним пользователем Windows. Сохраните <code>%APPDATA%\LinkLAN\profile.dpapi</code>.</p>
+<p>У нового профиля окно имеет размер 324 × 434 при масштабе 100%. В существующем профиле сохраняется выбранный размер. Чтобы открыть документацию из главного окна, нажмите F1.</p>
+<p>Если вы размещаете загрузки на своём сайте, распакуйте архив обновления в отдельную папку. Скопируйте содержимое <code>web/</code> на сайт, сам архив обновления поместите в <code>web/downloads/</code> и обновите контрольные суммы. В режиме API без сайта этот шаг можно пропустить.</p>
+<p><a class="button primary" href="/downloads/LinkLAN-update-v0.7.6.zip" download>Скачать архив обновления ↓</a></p>
 <h2>4. Соберите клиент в Docker</h2>
 <pre><code>docker build -f Dockerfile.client --target artifacts \
   --output type=local,dest=./releases .</code></pre>
@@ -42,7 +40,7 @@ docker compose restart web</code></pre>
 <pre><code>python3 scripts/init-admin-token.py
 docker compose -f compose.yml -f compose.admin.yml up -d --build</code></pre>
 <p>Откройте <code>/api/admin</code> на своём сервере по HTTPS или локально через <code>http://localhost:8191/api/admin</code>. Введите токен из <code>.secrets/admin-token</code>. Храните его в секрете. Повторный запуск скрипта сохраняет существующий токен. Пароль аккаунта для входа в панель не подходит.</p>
-<h2>Статус версии 0.7.5</h2>
+<h2>Статус версии 0.7.6</h2>
 <p>Это тестовая версия. Для оценки производительности нужны испытания на реальных устройствах Windows и за разными NAT. Автоматический поиск игр по широковещательным пакетам пока не поддерживается.</p>
-<p><a class="button primary" href="/downloads/LinkLAN-source-v0.7.5.zip" download>Скачать исходный проект ↓</a></p>
+<p><a class="button primary" href="/downloads/LinkLAN-source-v0.7.6.zip" download>Скачать исходный проект ↓</a></p>
 </main><footer class="footer wrap"><a href="/">← Вернуться на лендинг</a><a href="/downloads/SHA256SUMS.txt">Контрольные суммы</a></footer></body></html>

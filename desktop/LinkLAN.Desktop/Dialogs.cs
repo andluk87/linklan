@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
@@ -11,74 +12,241 @@ namespace LinkLAN.Desktop;
 public sealed class Dialog
 {
     public Window Window { get; }
-    public StackPanel Body { get; } = new() { Margin = new Thickness(18, 12, 18, 8) }; public StackPanel Buttons { get; } = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(12) }; public TextBlock Error { get; } = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) };
-    public Dialog(MainShell shell, string title, double width = 390, double height = 0)
+    public StackPanel Body { get; } = new();
+    public DockPanel Content { get; } = new() { Margin = new Thickness(9) };
+    public DockPanel Footer { get; } = new() { Margin = new Thickness(9, 0, 9, 9), Visibility = Visibility.Collapsed };
+    public TextBlock Error { get; } = new() { Style = Style("DialogError") };
+    readonly StackPanel buttons = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+
+    internal static T Identify<T>(T element, string id) where T : FrameworkElement
     {
-        Window = new Window { Title = title, Owner = shell.Window, Width = width, MinWidth = Math.Min(width, 320), SizeToContent = height == 0 ? SizeToContent.Height : SizeToContent.Manual, Height = height == 0 ? 400 : height, MaxHeight = Math.Max(350, SystemParameters.WorkArea.Height - 40), ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false, DataContext = shell.VM, Icon = shell.Window.Icon }; WindowChrome.SetWindowChrome(Window, new WindowChrome { CaptionHeight = 34, ResizeBorderThickness = new Thickness(0), CornerRadius = new CornerRadius(8), GlassFrameThickness = new Thickness(0) });
-        var grid = new Grid(); grid.RowDefinitions.Add(new() { Height = new GridLength(34) }); grid.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) }); grid.RowDefinitions.Add(new() { Height = GridLength.Auto }); var header = new Grid(); header.SetResourceReference(Panel.BackgroundProperty, "Panel"); var label = new TextBlock { Text = title, Margin = new Thickness(12, 0, 38, 0), FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis }; label.SetBinding(TextBlock.TextProperty, new Binding("Title") { Source = Window }); header.Children.Add(label); var close = new Button { Content = "×", HorizontalAlignment = HorizontalAlignment.Right, Style = (Style)Application.Current.FindResource("TitleButton") }; WindowChrome.SetIsHitTestVisibleInChrome(close, true); close.Click += (_, _) => Window.Close(); header.Children.Add(close); grid.Children.Add(header); var scroll = new ScrollViewer { Content = Body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }; Grid.SetRow(scroll, 1); grid.Children.Add(scroll); Grid.SetRow(Buttons, 2); grid.Children.Add(Buttons); var border = new Border { CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1), Child = grid }; border.SetResourceReference(Border.BackgroundProperty, "Background"); border.SetResourceReference(Border.BorderBrushProperty, "InputBorder"); Window.Content = border; Error.SetResourceReference(TextBlock.ForegroundProperty, "Bad"); Window.PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { Window.Close(); e.Handled = true; } };
+        element.Name = id;
+        AutomationProperties.SetAutomationId(element, id);
+        return element;
     }
-    public Button Button(string label, Action action, bool primary = false) { var button = new Button { Content = label, MinWidth = 85, Margin = new Thickness(6, 0, 0, 0) }; if (primary) button.Style = (Style)Application.Current.FindResource("Primary"); button.Click += (_, _) => action(); Buttons.Children.Add(button); return button; }
-    public static void Label(Panel panel, string label) { panel.Children.Add(new TextBlock { Text = label, Margin = new Thickness(0, 10, 0, 5), TextWrapping = TextWrapping.Wrap }); }
-    public static TextBox Field(Panel panel, string label, string value = "") { Label(panel, label); var field = new TextBox { Text = value, MinWidth = 100 }; panel.Children.Add(field); return field; }
-    public static PasswordBox Password(Panel panel, string label) { Label(panel, label); var field = new PasswordBox(); panel.Children.Add(field); return field; }
-    public static void Message(MainShell shell, string title, string text, bool copy = false) { var d = new Dialog(shell, title); d.Body.Children.Add(new TextBox { Text = text, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, BorderThickness = new Thickness(0), Background = Brushes.Transparent, MaxHeight = 400 }); if (copy) d.Button(shell.VM.L["Копировать"], () => shell.Copy(text)); d.Button(shell.VM.L["Закрыть"], () => d.Window.Close(), true); d.Window.ShowDialog(); }
-    public static bool Confirm(MainShell shell, string title, string text) { var d = new Dialog(shell, title); d.Body.Children.Add(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap }); bool yes = false; d.Button(shell.VM.L["Отмена"], () => d.Window.Close()); d.Button(shell.VM.L["Да"], () => { yes = true; d.Window.Close(); }, true); d.Window.ShowDialog(); return yes; }
+
+    internal static Style Style(string key) => (Style)Application.Current.FindResource(key);
+
+    public Dialog(MainShell shell, string title, double width = 333, double height = 0)
+    {
+        Window = new Window
+        {
+            Title = title, Owner = shell.Window, Width = width, Height = height == 0 ? 400 : height,
+            SizeToContent = height == 0 ? SizeToContent.Height : SizeToContent.Manual,
+            MaxHeight = Math.Max(350, SystemParameters.WorkArea.Height - 40),
+            ResizeMode = height == 0 ? ResizeMode.NoResize : ResizeMode.CanResize,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false,
+            DataContext = shell.VM, Icon = shell.Window.Icon, FontSize = 12
+        };
+        TextOptions.SetTextFormattingMode(Window, TextFormattingMode.Display);
+        WindowChrome.SetWindowChrome(Window, new WindowChrome
+        {
+            CaptionHeight = 32, ResizeBorderThickness = new Thickness(height == 0 ? 0 : 4),
+            CornerRadius = new CornerRadius(8), GlassFrameThickness = new Thickness(0)
+        });
+
+        var header = new Grid();
+        header.SetResourceReference(Panel.BackgroundProperty, "Caption");
+        var label = new TextBlock
+        {
+            Margin = new Thickness(9, 0, 36, 0), FontSize = 14, FontWeight = FontWeights.Normal,
+            TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center
+        };
+        label.SetBinding(TextBlock.TextProperty, new Binding("Title") { Source = Window });
+        header.Children.Add(label);
+        var close = Identify(new Button
+        {
+            Content = "×", HorizontalAlignment = HorizontalAlignment.Right, Style = Style("TitleButton")
+        }, "DialogClose");
+        AutomationProperties.SetName(close, shell.VM.L["Закрыть"]);
+        WindowChrome.SetIsHitTestVisibleInChrome(close, true);
+        close.Click += (_, _) => Window.Close();
+        header.Children.Add(close);
+
+        var grid = new Grid();
+        grid.RowDefinitions.Add(new() { Height = new GridLength(31) });
+        grid.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
+        grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        grid.Children.Add(header);
+        var shadow = new Border { Height = 3, VerticalAlignment = VerticalAlignment.Top, Opacity = 0.6, IsHitTestVisible = false };
+        shadow.SetResourceReference(Border.BackgroundProperty, "TitleShadow");
+        Grid.SetRow(shadow, 1);
+        grid.Children.Add(shadow);
+
+        Content.Children.Add(new ScrollViewer
+        {
+            Content = Body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false
+        });
+        Grid.SetRow(Content, 1);
+        grid.Children.Add(Content);
+        DockPanel.SetDock(buttons, Dock.Right);
+        Footer.Children.Add(buttons);
+        Grid.SetRow(Footer, 2);
+        grid.Children.Add(Footer);
+        var frame = new Border { CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1), Child = grid };
+        frame.SetResourceReference(Border.BackgroundProperty, "Background");
+        frame.SetResourceReference(Border.BorderBrushProperty, "Frame");
+        Window.Content = frame;
+
+        Window.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape) { Window.Close(); e.Handled = true; }
+        };
+    }
+
+    public Button Button(string label, Action? action = null)
+    {
+        var button = new Button { Content = label, Style = Style("DialogButton") };
+        if (buttons.Children.Count > 0) button.Margin = new Thickness(5, 0, 0, 0);
+        if (action != null) button.Click += (_, _) => action();
+        buttons.Children.Add(button);
+        Footer.Visibility = Visibility.Visible;
+        return button;
+    }
+
+    public static void Message(MainShell shell, string title, string text, bool copy = false)
+    {
+        var d = new Dialog(shell, title);
+        d.Body.Children.Add(new TextBox
+        {
+            Text = text, IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
+            BorderThickness = new Thickness(0), Background = Brushes.Transparent
+        });
+        if (copy) d.Button(shell.VM.L["Копировать"], () => shell.Copy(text));
+        d.Button(shell.VM.L["Закрыть"], d.Window.Close).IsDefault = true;
+        d.Window.ShowDialog();
+    }
+
+    public static bool Confirm(MainShell shell, string title, string text)
+    {
+        var d = new Dialog(shell, title);
+        d.Body.Children.Add(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap });
+        bool yes = false;
+        d.Button(shell.VM.L["Да"], () => { yes = true; d.Window.Close(); });
+        d.Button(shell.VM.L["Отмена"], d.Window.Close);
+        d.Window.ShowDialog();
+        return yes;
+    }
 }
+
 public static class Dialogs
 {
     public static Window Settings(MainShell shell, int initial = 0)
     {
         var vm = shell.VM;
-        var d = new Dialog(shell, vm.L["Настройки"], 500, 390);
-        d.Window.ResizeMode = ResizeMode.CanResize;
-        d.Window.MinWidth = 440; d.Window.MinHeight = 360;
-        d.Body.Margin = new Thickness(10, 10, 10, 0);
-        var split = new Grid { MinHeight = 245 };
-        split.ColumnDefinitions.Add(new() { Width = new GridLength(150) });
-        split.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
-        var navigation = new ListBox { BorderThickness = new Thickness(0), Background = Brushes.Transparent, ItemContainerStyle = (Style)Application.Current.FindResource("Nav"), Padding = new Thickness(0, 5, 0, 5) };
-        navigation.SetResourceReference(Control.ForegroundProperty, "Text");
-        var sidebar = new Border { CornerRadius = new CornerRadius(7), Child = navigation };
-        sidebar.SetResourceReference(Border.BackgroundProperty, "Panel");
-        var page = new StackPanel { Margin = new Thickness(16, 0, 2, 0) };
-        Grid.SetColumn(page, 1); split.Children.Add(sidebar); split.Children.Add(page);
-        d.Body.Children.Add(split); d.Body.Children.Add(d.Error);
-        var close = d.Button(vm.L["Закрыть"], () => d.Window.Close(), true);
-        close.SetBinding(ContentControl.ContentProperty, new Binding("L[Закрыть]") { Source = vm });
-        string[] labels = ["Тема", "Язык", "Дополнительно", "Уведомления", "Сервер", "Админ-панель"];
-        string[] icons = ["M8,1 A7,7 0 1 0 8,15 L10,15 A2,2 0 0 0 10,11 L9,11 A1,1 0 0 1 9,9 L13,9 A2,2 0 0 0 15,7 A7,7 0 0 0 8,1 M4,5 L5,5 M8,3 L9,3 M11,5 L12,5", "M1,3 L10,3 M5,1 L5,3 M3,3 Q3,9 10,11 M8,3 Q8,9 1,11 M9,15 L12,7 L15,15 M10,12 L14,12", "M2,2 L14,2 L14,6 L2,6 Z M2,10 L14,10 L14,14 L2,14 Z M5,4 L6,4 M5,12 L6,12", "M3,11 L3,6 A5,5 0 0 1 13,6 L13,11 L15,13 L1,13 Z M6,15 L10,15", "M2,1 L14,1 L14,15 L2,15 Z M4,4 L5,4 M7,4 L12,4 M4,8 L5,8 M7,8 L12,8 M4,12 L5,12 M7,12 L12,12", "M8,1 L14,3 L14,8 Q14,12 8,15 Q2,12 2,8 L2,3 Z M5,8 L7,10 L11,5"];
+        var d = new Dialog(shell, vm.L["Настройки"], 435, 381);
+        d.Window.MinWidth = 405;
+        d.Window.MinHeight = 330;
+        var navigation = Dialog.Identify(new ListBox
+        {
+            BorderThickness = new Thickness(0), Background = Brushes.Transparent,
+            ItemContainerStyle = Dialog.Style("Nav"), Padding = new Thickness(0),
+            HorizontalContentAlignment = HorizontalAlignment.Stretch
+        }, "SettingsNav");
+        ScrollViewer.SetHorizontalScrollBarVisibility(navigation, ScrollBarVisibility.Disabled);
+        var sidebar = new Border
+        {
+            Width = 144, CornerRadius = new CornerRadius(4), Child = navigation,
+            Margin = new Thickness(0, 0, 9, 0), Padding = new Thickness(0, 4, 0, 4)
+        };
+        sidebar.SetResourceReference(Border.BackgroundProperty, "Sidebar");
+        DockPanel.SetDock(sidebar, Dock.Left);
+        d.Content.Children.Insert(0, sidebar);
+        var page = Dialog.Identify(new StackPanel(), "SettingsPage");
+        d.Body.Children.Add(page);
+        d.Body.Children.Add(d.Error);
+
+        (string Label, string Path)[] sections =
+        [
+            ("Тема", "M9,1 A8,8 0 1 0 9,17 C12,17 11,15 10,14 C9,12 10,11 12,11 L14,11 C20,11 17,1 9,1 Z M4,8 L4.5,8 M7,5 L7.5,5 M11,5 L11.5,5 M14,8 L14.5,8"),
+            ("Язык", "M1,3 L12,3 M6,1 L6,3 M3,5 Q4,8 9,11 M10,3 Q9,8 2,13 M9,17 L13,7 L17,17 M11,14 L15,14"),
+            ("Дополнительно", "M1,1 H17 V7 H1 Z M1,11 H17 V17 H1 Z M4,4 H5 M4,14 H5"),
+            ("Уведомления", "M2,14 H16 M4,14 V8 A5,5 0 0 1 14,8 V14 M9,1 V3 M8,17 H10"),
+            ("Сервер", "M2,1 H16 V17 H2 Z M4,5 H5 M8,5 H14 M4,9 H5 M8,9 H14 M4,13 H5 M8,13 H14"),
+            ("Админ-панель", "M9,1 L16,4 V9 Q16,14 9,17 Q2,14 2,9 V4 Z M5,9 L8,12 L13,6")
+        ];
+
         async Task<bool> Patch(object patch)
         {
             try { await shell.Patch(patch); d.Error.Text = ""; return true; }
-            catch (Exception e) { d.Error.Text = e.Message; return false; }
+            catch (Exception e) { d.Error.Text = vm.L[e.Message]; return false; }
+        }
+        void Label(string label)
+        {
+            page.Children.Add(new TextBlock
+            {
+                Text = vm.L[label], MinHeight = 24, Padding = new Thickness(0, 4, 0, 4), TextWrapping = TextWrapping.Wrap
+            });
         }
         void Toggle(string label, bool value, Func<bool, object> patch)
         {
-            var c = new CheckBox { Content = new TextBlock { Text = vm.L[label], TextWrapping = TextWrapping.Wrap, FontSize = 12 }, IsChecked = value, Style = (Style)Application.Current.FindResource("Switch") };
-            c.Click += async (_, _) => { c.IsEnabled = false; try { if (!await Patch(patch(c.IsChecked == true))) c.IsChecked = value;else value=c.IsChecked==true; } finally { c.IsEnabled = true; } };
-            page.Children.Add(c);
+            Label(label);
+            var toggle = new CheckBox { IsChecked = value, MinHeight = 32, Style = Dialog.Style("Switch") };
+            AutomationProperties.SetName(toggle, vm.L[label]);
+            void UpdateLabel() => toggle.Content = vm.L[toggle.IsChecked == true ? "Вкл." : "Выкл."];
+            UpdateLabel();
+            toggle.Click += async (_, _) =>
+            {
+                toggle.IsEnabled = false;
+                UpdateLabel();
+                try
+                {
+                    if (await Patch(patch(toggle.IsChecked == true))) value = toggle.IsChecked == true;
+                    else { toggle.IsChecked = value; UpdateLabel(); }
+                }
+                finally { toggle.IsEnabled = true; }
+            };
+            page.Children.Add(toggle);
         }
-        void Radio(string label, bool chosen, object patch)
+        void Radio(Panel parent, string label, bool chosen, object patch)
         {
-            var r = new RadioButton { Content = vm.L[label], IsChecked = chosen, GroupName = "choices" };
-            r.Click += async (_, _) => { if (!await Patch(patch)) { string error = d.Error.Text; Render(); d.Error.Text = error; } };
-            page.Children.Add(r);
+            var radio = new RadioButton { Content = vm.L[label], IsChecked = chosen };
+            radio.Click += async (_, _) =>
+            {
+                if (!await Patch(patch)) { string error = d.Error.Text; Render(); d.Error.Text = error; }
+            };
+            parent.Children.Add(radio);
+        }
+        TextBox Field(string label, string value)
+        {
+            Label(label);
+            var field = new TextBox { Text = value, Margin = new Thickness(0, 0, 0, 6) };
+            AutomationProperties.SetName(field, vm.L[label]);
+            page.Children.Add(field);
+            return field;
+        }
+        Button ActionButton(string label)
+        {
+            var button = new Button
+            {
+                Content = vm.L[label], Margin = new Thickness(0, 6, 0, 0),
+                HorizontalAlignment = HorizontalAlignment.Right, Style = Dialog.Style("DialogButton")
+            };
+            page.Children.Add(button);
+            return button;
         }
         void Render()
         {
-            page.Children.Clear(); d.Error.Text = ""; var p = vm.Settings;
+            page.Children.Clear();
+            d.Error.Text = "";
+            var p = vm.Settings;
             switch (navigation.SelectedIndex)
             {
                 case 0:
-                    Dialog.Label(page, vm.L["Выберите цветовую схему"]);
-                    Radio("Светлая", p.Theme == "light", new { theme = "light" });
-                    Radio("Тёмная", p.Theme == "dark", new { theme = "dark" });
-                    Radio("Автоматически", p.Theme == "auto", new { theme = "auto" });
+                    Label("Выберите цветовую схему");
+                    Radio(page, "Светлая", p.Theme == "light", new { theme = "light" });
+                    Radio(page, "Тёмная", p.Theme == "dark", new { theme = "dark" });
+                    Radio(page, "Автоматически", p.Theme == "auto", new { theme = "auto" });
                     break;
                 case 1:
-                    Dialog.Label(page, vm.L["Выберите язык"]);
-                    Radio("Русский", p.Language == "ru", new { language = "ru" });
-                    Radio("English", p.Language == "en", new { language = "en" });
+                    Label("Выберите язык");
+                    var languages = new StackPanel();
+                    var list = new Border { Child = languages, CornerRadius = new CornerRadius(4), Padding = new Thickness(9, 3, 5, 3) };
+                    list.SetResourceReference(Border.BackgroundProperty, "Sidebar");
+                    page.Children.Add(list);
+                    Radio(languages, "Русский", p.Language == "ru", new { language = "ru" });
+                    Radio(languages, "English", p.Language == "en", new { language = "en" });
                     break;
                 case 2:
                     Toggle("Подключаться автоматически", p.AutoConnect, v => new { autoConnect = v });
@@ -86,57 +254,161 @@ public static class Dialogs
                     Toggle("Запускать свёрнутым в трей", p.StartInTray, v => new { startInTray = v });
                     break;
                 case 3:
-                    Toggle("Показывать уведомления", p.NotifyDesktop, v => new { notifyDesktop = v });
-                    Toggle("Звук уведомлений", p.NotifySound, v => new { notifySound = v });
+                    Toggle("Уведомления на рабочем столе", p.NotifyDesktop, v => new { notifyDesktop = v });
+                    Toggle("Разрешить звук", p.NotifySound, v => new { notifySound = v });
                     Toggle("Учитывать режим «Не беспокоить»", p.RespectFocus, v => new { respectFocus = v });
                     break;
                 case 4:
-                    var server = Dialog.Field(page, vm.L["Адрес API-сервера"], p.Server);
-                    var name = Dialog.Field(page, vm.L["Имя компьютера"], p.DeviceName);
-                    var button = new Button { Content = vm.L["Сохранить"], Margin = new Thickness(0, 15, 0, 0), HorizontalAlignment = HorizontalAlignment.Left, Style = (Style)Application.Current.FindResource("Primary") };
-                    button.Click += async (_, _) => { button.IsEnabled = false; d.Error.Text = vm.L["Подключение…"]; try { await shell.Engine.Call("server", new { server = server.Text.Trim(), deviceName = name.Text.Trim() }); await shell.Refresh(); d.Error.Text = ""; } catch (Exception e) { d.Error.Text = e.Message; } finally { button.IsEnabled = true; } };
-                    page.Children.Add(button); break;
+                    var server = Field("Адрес API-сервера", p.Server);
+                    var name = Field("Имя компьютера", p.DeviceName);
+                    var button = ActionButton("Сохранить");
+                    button.Click += async (_, _) =>
+                    {
+                        button.IsEnabled = false;
+                        d.Error.Text = vm.L["Подключение…"];
+                        try
+                        {
+                            await shell.Engine.Call("server", new { server = server.Text.Trim(), deviceName = name.Text.Trim() });
+                            await shell.Refresh();
+                            d.Error.Text = "";
+                        }
+                        catch (Exception e) { d.Error.Text = vm.L[e.Message]; }
+                        finally { button.IsEnabled = true; }
+                    };
+                    break;
                 case 5:
-                    Dialog.Label(page, vm.L["Админ-панель"]);
-                    page.Children.Add(new TextBlock { Text = vm.L["Панель откроется в браузере. Введите токен администратора на странице входа."], TextWrapping = TextWrapping.Wrap, FontSize = 12, Margin = new Thickness(0, 0, 0, 12) });
-                    var open = new Button { Content = vm.L["Открыть"], HorizontalAlignment = HorizontalAlignment.Left };
-                    open.Click += (_, _) => { if (Uri.TryCreate(p.Server, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http") shell.Open(MainShell.AdminAddress(uri)); else d.Error.Text = vm.L["Укажите сервер в настройках"]; };
-                    page.Children.Add(open); break;
+                    Label("Админ-панель");
+                    page.Children.Add(new TextBlock
+                    {
+                        Text = vm.L["Панель откроется в браузере. Введите токен администратора на странице входа."],
+                        TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6)
+                    });
+                    ActionButton("Открыть").Click += (_, _) =>
+                    {
+                        if (Uri.TryCreate(p.Server, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http")
+                            shell.Open(MainShell.AdminAddress(uri));
+                        else d.Error.Text = vm.L["Укажите сервер в настройках"];
+                    };
+                    break;
             }
         }
         void Culture()
         {
             int selected = navigation.SelectedIndex;
             navigation.Items.Clear();
-            for (int i = 0; i < labels.Length; i++)
+            foreach (var section in sections)
             {
-                var row = new Grid(); row.ColumnDefinitions.Add(new() { Width = new GridLength(28) }); row.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
-                var icon = new System.Windows.Shapes.Path { Data = Geometry.Parse(icons[i]), StrokeThickness = 1.3, StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, Width = 19, Height = 19, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Left };
-                icon.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "Name"); row.Children.Add(icon);
-                var label = new TextBlock { Text = vm.L[labels[i]], FontSize = 12, TextWrapping = TextWrapping.Wrap }; Grid.SetColumn(label, 1); row.Children.Add(label); navigation.Items.Add(row);
+                var row = new DockPanel();
+                var icon = new System.Windows.Shapes.Path
+                {
+                    Data = Geometry.Parse(section.Path), StrokeThickness = 1.4, StrokeLineJoin = PenLineJoin.Round,
+                    StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
+                    Width = 18, Height = 18, Stretch = Stretch.Uniform, Margin = new Thickness(0, 0, 8, 0)
+                };
+                icon.SetBinding(System.Windows.Shapes.Shape.StrokeProperty, new Binding("Foreground")
+                {
+                    RelativeSource = new RelativeSource(RelativeSourceMode.FindAncestor, typeof(ListBoxItem), 1)
+                });
+                row.Children.Add(icon);
+                row.Children.Add(new TextBlock { Text = vm.L[section.Label], FontSize = 12, TextWrapping = TextWrapping.Wrap });
+                AutomationProperties.SetName(row, vm.L[section.Label]);
+                navigation.Items.Add(row);
             }
-            navigation.SelectedIndex = Math.Max(0, selected); d.Window.Title = vm.L["Настройки"]; Render();
+            navigation.SelectedIndex = selected >= 0 ? selected : Math.Clamp(initial, 0, sections.Length - 1);
+            d.Window.Title = vm.L["Настройки"];
         }
-        navigation.SelectionChanged += (_, _) => Render(); Culture(); navigation.SelectedIndex = Math.Clamp(initial, 0, 5);
-        vm.CultureChanged += Culture; d.Window.Closed += (_, _) => vm.CultureChanged -= Culture;
+        navigation.SelectionChanged += (_, _) => Render();
+        Culture();
+        vm.CultureChanged += Culture;
+        d.Window.Closed += (_, _) => vm.CultureChanged -= Culture;
         return d.Window;
     }
-    public static void Network(MainShell shell, bool create)
+
+    public static void Network(MainShell shell, bool create) => NetworkWindow(shell, create).ShowDialog();
+
+    public static Window NetworkWindow(MainShell shell, bool create)
     {
         var vm = shell.VM;
-        var d = new Dialog(shell, vm.L[create ? "Создать сеть" : "Присоединиться к сети…"]);
-        var name = Dialog.Field(d.Body, vm.L["Имя сети"]);
-        var mode = new CheckBox
+        var l = vm.L;
+        var d = new Dialog(shell, l[create ? "Создать сеть" : "Присоединиться к сети"], create ? 333 : 360);
+        var name = Dialog.Identify(new TextBox(), "NetworkName");
+        var pass = Dialog.Identify(new PasswordBox(), "NetworkPassword");
+        var confirmation = create ? Dialog.Identify(new PasswordBox(), "NetworkConfirmation") : null;
+        var invite = !create ? Dialog.Identify(new TextBox(), "NetworkInviteCode") : null;
+
+        var form = new StackPanel();
+        void AddField(Panel parent, string label, Control field, double labelWidth)
         {
-            Content = vm.L[create ? "По приглашению" : "Использовать код приглашения"],
-            Style = (Style)Application.Current.FindResource("Switch")
-        };
-        d.Body.Children.Add(mode);
-        var pass = Dialog.Password(d.Body, vm.L["Пароль"]);
-        var confirmation = create ? Dialog.Password(d.Body, vm.L["Подтверждение пароля"]) : null;
-        var invite = !create ? Dialog.Field(d.Body, vm.L["Код приглашения"]) : null;
-        if (invite != null) invite.IsEnabled = false;
-        mode.Click += (_, _) =>
+            var row = new DockPanel();
+            if (parent.Children.Count > 0) row.Margin = new Thickness(0, 6, 0, 0);
+            row.Children.Add(new TextBlock
+            {
+                Text = l[label] + ":", Width = labelWidth, Padding = new Thickness(0, 0, 5, 0),
+                TextWrapping = TextWrapping.Wrap, LineHeight = 14
+            });
+            AutomationProperties.SetName(field, l[label]);
+            field.VerticalAlignment = VerticalAlignment.Top;
+            row.Children.Add(field);
+            parent.Children.Add(row);
+        }
+        double width = l.Language == "en" ? 91 : create ? 81 : 63;
+        AddField(form, "Имя сети", name, width);
+        AddField(form, "Пароль", pass, width);
+        System.Windows.Controls.Primitives.ToggleButton mode;
+        if (create)
+        {
+            AddField(form, "Подтвердите пароль", confirmation!, width);
+            d.Body.Children.Add(form);
+            mode = new CheckBox
+            {
+                Content = new TextBlock { Text = l["По приглашению"], TextWrapping = TextWrapping.Wrap },
+                Style = Dialog.Style("Switch"), VerticalAlignment = VerticalAlignment.Center
+            };
+            d.Footer.Children.Add(mode);
+        }
+        else
+        {
+            d.Content.Margin = new Thickness(10, 6, 10, 10);
+            d.Footer.Margin = new Thickness(10, 0, 10, 6);
+            var tabs = new StackPanel { Orientation = Orientation.Horizontal };
+            var passwordTab = new RadioButton { Content = l["По паролю"], IsChecked = true, Style = Dialog.Style("FormTab") };
+            mode = new RadioButton { Content = l["По приглашению"], Style = Dialog.Style("FormTab") };
+            tabs.Children.Add(passwordTab);
+            tabs.Children.Add(mode);
+            d.Body.Children.Add(tabs);
+            var codeForm = new StackPanel { Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Center };
+            AddField(codeForm, "Код приглашения", invite!, 108);
+            var fields = new Grid { MinHeight = 54 };
+            fields.Children.Add(form);
+            fields.Children.Add(codeForm);
+            var card = new Border { Child = fields, Padding = new Thickness(9, 9, 9, 14), CornerRadius = new CornerRadius(0, 10, 10, 10) };
+            card.SetResourceReference(Border.BackgroundProperty, "Panel");
+            d.Body.Children.Add(card);
+            mode.Checked += (_, _) => { form.Visibility = Visibility.Collapsed; codeForm.Visibility = Visibility.Visible; };
+            mode.Unchecked += (_, _) => { form.Visibility = Visibility.Visible; codeForm.Visibility = Visibility.Collapsed; };
+        }
+        Dialog.Identify(mode, "NetworkInviteMode");
+        AutomationProperties.SetName(mode, l["По приглашению"]);
+        d.Body.Children.Add(d.Error);
+        bool sending = false;
+        var submit = Dialog.Identify(d.Button(l[create ? "Создать" : "Присоединиться"]), "NetworkSubmit");
+        submit.IsDefault = true;
+        submit.Click += async (_, _) => await Submit();
+        Dialog.Identify(d.Button(l["Отмена"], d.Window.Close), "NetworkCancel");
+        static bool Filled(PasswordBox field)
+        {
+            using var value = field.SecurePassword;
+            return value.Length > 0;
+        }
+        void UpdateSubmit()
+        {
+            bool byCode = mode.IsChecked == true;
+            submit.IsEnabled = !sending && (byCode && !create
+                ? !string.IsNullOrWhiteSpace(invite!.Text)
+                : !string.IsNullOrWhiteSpace(name.Text) && (!create || byCode ||
+                    (Filled(pass) && Filled(confirmation!))));
+        }
+        void UpdateMode()
         {
             pass.IsEnabled = mode.IsChecked != true;
             if (confirmation != null) confirmation.IsEnabled = pass.IsEnabled;
@@ -146,16 +418,27 @@ public static class Dialogs
                 name.IsEnabled = !invite.IsEnabled;
             }
             d.Error.Text = "";
-        };
-        d.Body.Children.Add(d.Error);
-        d.Button(vm.L["Отмена"], d.Window.Close);
-        Button? submit = null;
-        submit = d.Button(vm.L[create ? "Создать" : "Присоединиться"], async () =>
+            UpdateSubmit();
+        }
+        mode.Checked += (_, _) => UpdateMode();
+        mode.Unchecked += (_, _) => UpdateMode();
+        name.TextChanged += (_, _) => UpdateSubmit();
+        if (invite != null) invite.TextChanged += (_, _) => UpdateSubmit();
+        if (create)
+        {
+            pass.PasswordChanged += (_, _) => UpdateSubmit();
+            confirmation!.PasswordChanged += (_, _) => UpdateSubmit();
+        }
+        UpdateMode();
+        d.Window.Loaded += (_, _) => name.Focus();
+        return d.Window;
+
+        async Task Submit()
         {
             bool byCode = mode.IsChecked == true;
             if (byCode && invite != null && string.IsNullOrWhiteSpace(invite.Text))
             {
-                d.Error.Text = vm.L["Введите код приглашения"];
+                d.Error.Text = l["Введите код приглашения"];
                 invite.Focus();
                 return;
             }
@@ -164,7 +447,8 @@ public static class Dialogs
                 ? create ? new { name = name.Text.Trim(), mode = "invite" }
                          : new { mode = "invite", invite = invite!.Text.Trim() }
                 : new { name = name.Text.Trim(), mode = "password", password = pass.Password, confirm = confirmation?.Password };
-            submit!.IsEnabled = false;
+            sending = true;
+            UpdateSubmit();
             try
             {
                 var result = await shell.Engine.Call(create ? "create" : "join", request);
@@ -175,24 +459,62 @@ public static class Dialogs
                 d.Window.Close();
                 if (!create && result.ValueKind == JsonValueKind.String &&
                     vm.Networks.FirstOrDefault(n => n.Id == result.GetString()) is { Network.Status: "pending" } pending)
-                    Dialog.Message(shell, pending.Name, vm.L["Заявка отправлена владельцу сети"]);
+                    Dialog.Message(shell, pending.Name, l["Заявка отправлена владельцу сети"]);
             }
-            catch (Exception e) { d.Error.Text = vm.L[e.Message]; }
-            finally { submit.IsEnabled = true; }
-        }, true);
-        submit.IsDefault = true;
-        d.Window.ShowDialog();
+            catch (Exception e) { d.Error.Text = l[e.Message]; }
+            finally { sending = false; UpdateSubmit(); }
+        }
     }
+
     public static void Properties(MainShell shell, NodeVM node) => PropertiesWindow(shell, node).ShowDialog();
+
     public static Window PropertiesWindow(MainShell shell, NodeVM node)
     {
-        var l = shell.VM.L; var d = new Dialog(shell, l["Свойства"] + ": " + node.Name, 370);
-        d.Body.Margin = new Thickness(10, 7, 10, 0);
-        Grid Section(string title) { var rows = new Grid(); var box = new GroupBox { Header = l[title], Content = rows }; rows.ColumnDefinitions.Add(new() { Width = new GridLength(98) }); rows.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); d.Body.Children.Add(box); return rows; }
-        void Row(Grid rows, string label, string value) { int i = rows.RowDefinitions.Count; rows.RowDefinitions.Add(new() { Height = GridLength.Auto }); var key = new TextBlock { Text = l[label] + ":", FontSize = 12, TextWrapping=TextWrapping.Wrap, Margin = new Thickness(0, 3, 6, 3) }; Grid.SetRow(key, i); rows.Children.Add(key); var text = new TextBox { Text = string.IsNullOrEmpty(value) ? "—" : value, IsReadOnly = true, IsReadOnlyCaretVisible = false, MinHeight = 0, FontSize = 12, Padding = new Thickness(0, 3, 0, 3), BorderThickness = new Thickness(0), Background = Brushes.Transparent }; Grid.SetRow(text, i); Grid.SetColumn(text, 1); rows.Children.Add(text); }
-        var device = Section("Свойства"); Row(device, "Имя компьютера", node.Name); Row(device, "ID устройства", node.Id); Row(device, "IP-адрес", node.Ip); Row(device, "Отпечаток ключа", node.Peer?.Fingerprint ?? "");
-        var network = Section("Состояние сети"); Row(network, "Имя сети", node.Network.Name); Row(network, "Роль", l[node.Network.OwnerId == node.Peer?.UserId ? "Администратор" : "Участник"]);
-        var connection = Section("Статус подключения"); Row(connection, "Статус", node.Peer?.Status == "pending" ? l["Ожидает принятия"] : l[node.Online ? "В сети" : "Не в сети"]); Row(connection, "Тип соединения", node.Peer?.Route ?? ""); Row(connection, "Задержка", node.Peer is { Measured: true, Reachable: true, RttMs: long ms } ? (ms < 1 ? "<1" : ms.ToString()) + " ms" : "—");
-        d.Button(l["Закрыть"], () => d.Window.Close(), true); return d.Window;
+        var l = shell.VM.L;
+        var d = new Dialog(shell, l["Свойства"] + ": " + node.Name, 322);
+        StackPanel Section(string title)
+        {
+            var rows = new StackPanel();
+            var group = new GroupBox { Header = l[title], Content = rows };
+            if (d.Body.Children.Count > 0) group.Margin = new Thickness(0, 9, 0, 0);
+            d.Body.Children.Add(group);
+            return rows;
+        }
+        void Row(Panel rows, string label, string value, double width)
+        {
+            var row = new DockPanel { MinHeight = 20 };
+            var key = new TextBlock
+            {
+                Text = l[label] + ":", Width = width, Padding = new Thickness(0, 0, 3, 0), TextWrapping = TextWrapping.Wrap
+            };
+            row.Children.Add(key);
+            var text = new TextBox
+            {
+                Text = string.IsNullOrEmpty(value) ? "—" : value, IsReadOnly = true, IsReadOnlyCaretVisible = false,
+                MinHeight = 0, Padding = new Thickness(0), BorderThickness = new Thickness(0),
+                Background = Brushes.Transparent, ToolTip = value == "" ? null : value
+            };
+            AutomationProperties.SetName(text, l[label]);
+            row.Children.Add(text);
+            rows.Children.Add(row);
+        }
+        var device = Section("Свойства");
+        double shortLabel = l.Language == "en" ? 44 : 34;
+        Row(device, "Имя", node.Name, shortLabel);
+        Row(device, "ID", node.Id, shortLabel);
+        Row(device, "IPv4", node.Ip, shortLabel);
+        Row(device, "Отпечаток ключа", node.Peer?.Fingerprint ?? "", 107);
+
+        var network = Section("Состояние сети");
+        double networkLabel = l.Language == "en" ? 92 : 76;
+        Row(network, "Имя сети", node.Network.Name, networkLabel);
+        Row(network, "Роль", l[node.Network.OwnerId == node.Peer?.UserId ? "Администратор" : "Участник"], networkLabel);
+
+        var connection = Section("Статус подключения");
+        Row(connection, "Статус", node.Peer?.Status == "pending" ? l["Ожидает принятия"] : l[node.Online ? "В сети" : "Не в сети"], 99);
+        Row(connection, "Тип соединения", node.Peer?.Route ?? "", 99);
+        Row(connection, "Задержка", node.Peer is { Measured: true, Reachable: true, RttMs: long ms }
+            ? (ms < 1 ? "<1" : ms.ToString()) + " ms" : "—", 99);
+        return d.Window;
     }
 }

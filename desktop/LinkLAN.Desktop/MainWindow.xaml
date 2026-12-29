@@ -1,10 +1,124 @@
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework" Title="LinkLAN" Width="360" Height="500" MinWidth="320" MinHeight="350" ResizeMode="CanResize" TextOptions.TextFormattingMode="Display">
- <shell:WindowChrome.WindowChrome><shell:WindowChrome CaptionHeight="32" ResizeBorderThickness="5" GlassFrameThickness="0" CornerRadius="8"/></shell:WindowChrome.WindowChrome>
- <Border x:Name="ShellBorder" Background="{DynamicResource Background}" CornerRadius="8" BorderBrush="{DynamicResource Panel}" BorderThickness="1"><Grid x:Name="RootLayout"><Grid.RowDefinitions><RowDefinition Height="32"/><RowDefinition Height="28"/><RowDefinition Height="84"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-  <Grid Background="{DynamicResource Panel}"><StackPanel HorizontalAlignment="Center" Orientation="Horizontal" VerticalAlignment="Center" IsHitTestVisible="False"><Image x:Name="BrandImage" Width="20" Height="20" Margin="0,0,6,0"/><TextBlock Text="LINKLAN" FontWeight="Bold" FontSize="15" Foreground="{DynamicResource Name}"/></StackPanel><StackPanel Orientation="Horizontal" HorizontalAlignment="Right" shell:WindowChrome.IsHitTestVisibleInChrome="True"><Button x:Name="MinimizeButton" Style="{StaticResource TitleButton}" Content="—" AutomationProperties.AutomationId="MinimizeButton"/><Button x:Name="CloseButton" Style="{StaticResource TitleButton}" Content="×" AutomationProperties.AutomationId="CloseButton"/></StackPanel></Grid>
-  <Menu x:Name="TopMenu" Grid.Row="1" Margin="10,0" VerticalAlignment="Center"><MenuItem Header="{Binding L[Система]}"><MenuItem x:Name="ChangeNameMenu" Header="{Binding L[Изменить имя компьютера…]}"/><MenuItem x:Name="SettingsMenu" Header="{Binding L[Настройки…]}"/><MenuItem x:Name="FirewallMenu" Header="{Binding L[Исключения брандмауэра…]}"/><MenuItem x:Name="AdminMenu" Header="{Binding L[Админ-панель сервера…]}"/><Separator/><MenuItem x:Name="ExitMenu" Header="{Binding L[Выход]}"/></MenuItem><MenuItem Header="{Binding L[Сеть]}"><MenuItem x:Name="CreateMenu" Header="{Binding L[Создать сеть]}" InputGestureText="Insert"/><MenuItem x:Name="JoinMenu" Header="{Binding L[Присоединиться к сети…]}"/></MenuItem><MenuItem Header="{Binding L[Справка]}"><MenuItem x:Name="DocsMenu" Header="{Binding L[Документация]}"/><MenuItem x:Name="SupportMenu" Header="{Binding L[Поддержка]}"/><MenuItem x:Name="LogMenu" Header="{Binding L[Просмотреть журнал]}"/><MenuItem x:Name="UpdatesMenu" Header="{Binding L[Проверить обновления]}"/><MenuItem x:Name="AboutMenu" Header="{Binding L[О программе LinkLAN]}"/></MenuItem></Menu>
-  <Border Grid.Row="2" Background="{DynamicResource Panel}" CornerRadius="7" Margin="8,3,8,5"><Grid Margin="9,7"><Grid.ColumnDefinitions><ColumnDefinition Width="54"/><ColumnDefinition Width="11"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><Button x:Name="PowerButton" Style="{StaticResource Power}" AutomationProperties.AutomationId="PowerButton"/><StackPanel Grid.Column="2" VerticalAlignment="Center"><TextBlock Text="{Binding ComputerName}" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource Name}" TextTrimming="CharacterEllipsis" x:Name="ComputerNameText" Cursor="IBeam" ToolTip="{Binding L[Изменить имя компьютера…]}" Visibility="{Binding Renaming,Converter={StaticResource InverseVisibility}}"/><TextBox x:Name="NameEditor" Text="{Binding RenameDraft,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}" Visibility="{Binding Renaming,Converter={StaticResource BoolVisibility}}" FontSize="15" Padding="3,0" MinHeight="23" MaxLength="64"/><Button x:Name="OwnIpButton" Padding="0" HorizontalAlignment="Left" Background="Transparent" AutomationProperties.AutomationId="OwnIp"><TextBlock Text="{Binding OwnIp}" FontSize="13" FontWeight="Bold"/></Button><Button x:Name="StatusButton" Tag="primary" Padding="6,1" Background="{DynamicResource Badge}" HorizontalAlignment="Left" Margin="0,2,0,0"><TextBlock Text="{Binding Badge}" Foreground="White" FontSize="11"/></Button></StackPanel></Grid></Border>
-  <Grid Grid.Row="3" Margin="8,0,8,10"><TreeView x:Name="NetworkTree" ItemsSource="{Binding Networks}" AutomationProperties.AutomationId="NetworkTree"/><TextBlock Text="{Binding EmptyMessage}" Visibility="{Binding Empty,Converter={StaticResource BoolVisibility}}" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" Margin="16,28" VerticalAlignment="Top"/></Grid>
-  <ResizeGrip Grid.RowSpan="4" HorizontalAlignment="Right" VerticalAlignment="Bottom" Width="10" Height="10" shell:WindowChrome.ResizeGripDirection="BottomRight"/>
- </Grid></Border>
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+        xmlns:local="clr-namespace:LinkLAN.Desktop;assembly=LinkLAN"
+        Title="LinkLAN" Width="{x:Static local:LayoutPolicy.DefaultWidth}" Height="{x:Static local:LayoutPolicy.DefaultHeight}"
+        MinWidth="{x:Static local:LayoutPolicy.MinimumWidth}" MinHeight="{x:Static local:LayoutPolicy.MinimumHeight}"
+        ResizeMode="CanResize" TextOptions.TextFormattingMode="Display">
+  <shell:WindowChrome.WindowChrome>
+    <shell:WindowChrome CaptionHeight="32" ResizeBorderThickness="5" GlassFrameThickness="0" CornerRadius="8"/>
+  </shell:WindowChrome.WindowChrome>
+  <Border x:Name="ShellBorder" Background="{DynamicResource Background}" CornerRadius="8">
+    <Grid x:Name="RootLayout">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="32"/>
+        <RowDefinition Height="32"/>
+        <RowDefinition Height="80"/>
+        <RowDefinition Height="*"/>
+      </Grid.RowDefinitions>
+      <Border CornerRadius="8,8,0,0">
+        <Border.Style>
+          <Style TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource Caption}"/>
+            <Style.Triggers>
+              <DataTrigger Binding="{Binding IsActive,RelativeSource={RelativeSource AncestorType=Window}}" Value="False">
+                <Setter Property="Background" Value="{DynamicResource CaptionIdle}"/>
+              </DataTrigger>
+            </Style.Triggers>
+          </Style>
+        </Border.Style>
+        <Grid>
+          <StackPanel x:Name="Wordmark" Margin="0,0,14,0" HorizontalAlignment="Center" Orientation="Horizontal"
+                      VerticalAlignment="Center" IsHitTestVisible="False">
+            <Image x:Name="BrandImage" Width="24" Height="24" Margin="0,0,5,0" RenderOptions.BitmapScalingMode="HighQuality"/>
+            <!-- Keep the LinkLAN icon and lettering at every display scale. -->
+            <Grid Width="99" Height="14" AutomationProperties.Name="LinkLAN">
+              <Path Stroke="{DynamicResource Brand}" StrokeThickness="2.2" StrokeLineJoin="Round"
+                    Data="M 1,1 V 12 H 12 M 16,2 V 13 M 21,13 V 3 H 22 L 32,12 H 33 V 2 M 38,2 V 13 M 39,8 L 50,2 M 43,6 L 51,13"/>
+              <Path Stroke="{DynamicResource BrandEnd}" StrokeThickness="2.4" StrokeLineJoin="Round"
+                    Data="M 56,1 V 12 H 67 M 69,13 L 75,2 H 76 L 82,13 M 71,10 H 80 M 86,13 V 2 H 87 L 96,12 H 97 V 1"/>
+            </Grid>
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" shell:WindowChrome.IsHitTestVisibleInChrome="True">
+            <Button x:Name="MinimizeButton" Style="{StaticResource TitleButton}" Content="—"
+                    AutomationProperties.Name="{Binding L[Свернуть]}" AutomationProperties.AutomationId="MinimizeButton"/>
+            <Button x:Name="CloseButton" Style="{StaticResource TitleButton}" Content="×"
+                    AutomationProperties.Name="{Binding L[Закрыть]}" AutomationProperties.AutomationId="CloseButton"/>
+          </StackPanel>
+        </Grid>
+      </Border>
+      <Border Grid.Row="1" Height="6" VerticalAlignment="Top" Background="{DynamicResource TitleShadow}" IsHitTestVisible="False">
+        <Border.OpacityMask>
+          <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="Black" Offset="0"/>
+            <GradientStop Color="Transparent" Offset="1"/>
+          </LinearGradientBrush>
+        </Border.OpacityMask>
+      </Border>
+      <Menu x:Name="TopMenu" Grid.Row="1" Margin="11,0" VerticalAlignment="Center" HorizontalAlignment="Left">
+        <MenuItem Header="{Binding L[Система]}">
+          <MenuItem x:Name="ChangeNameMenu" Header="{Binding L[Изменить имя]}"/>
+          <MenuItem x:Name="FirewallMenu" Header="{Binding L[Исключения брандмауэра]}"/>
+          <MenuItem x:Name="SettingsMenu" Header="{Binding L[Настройки]}"/>
+          <MenuItem x:Name="AdminMenu" Header="{Binding L[Админ-панель сервера…]}"/>
+          <Separator/>
+          <MenuItem x:Name="ExitMenu" Header="{Binding L[Выход]}"/>
+        </MenuItem>
+        <MenuItem Header="{Binding L[Сеть]}">
+          <MenuItem x:Name="CreateMenu" Header="{Binding L[Создать сеть]}" InputGestureText="Ins"/>
+          <MenuItem x:Name="JoinMenu" Header="{Binding L[Присоединиться к сети]}" InputGestureText="+"/>
+        </MenuItem>
+        <MenuItem Header="{Binding L[Справка]}">
+          <MenuItem x:Name="DocsMenu" Header="{Binding L[Справка]}" InputGestureText="F1"/>
+          <MenuItem x:Name="LogMenu" Header="{Binding L[Просмотреть журнал]}"/>
+          <Separator/>
+          <MenuItem x:Name="SupportMenu" Header="{Binding L[Поддержка]}"/>
+          <MenuItem x:Name="UpdatesMenu" Header="{Binding L[Проверить обновления]}"/>
+          <Separator/>
+          <MenuItem x:Name="AboutMenu" Header="{Binding L[О программе…]}"/>
+        </MenuItem>
+      </Menu>
+      <Border x:Name="ComputerCard" Grid.Row="2" Background="{DynamicResource Panel}" CornerRadius="7" Margin="11,0">
+        <Grid Margin="9,0">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="62"/>
+            <ColumnDefinition Width="6"/>
+            <ColumnDefinition Width="*"/>
+          </Grid.ColumnDefinitions>
+          <Button x:Name="PowerButton" Style="{StaticResource Power}" AutomationProperties.Name="{Binding L[Переключить VPN]}"
+                  AutomationProperties.AutomationId="PowerButton" ToolTip="{Binding Badge}"/>
+          <Grid Grid.Column="2" VerticalAlignment="Center">
+            <Grid.RowDefinitions>
+              <RowDefinition Height="22"/>
+              <RowDefinition Height="18"/>
+              <RowDefinition Height="22"/>
+            </Grid.RowDefinitions>
+            <TextBlock x:Name="ComputerNameText" Text="{Binding ComputerName}" FontFamily="Tahoma" FontWeight="Bold"
+                       FontSize="15" Foreground="{DynamicResource Name}" TextTrimming="CharacterEllipsis" Cursor="IBeam"
+                       ToolTip="{Binding L[Изменить имя компьютера…]}" Visibility="{Binding Renaming,Converter={StaticResource InverseVisibility}}"/>
+            <TextBox x:Name="NameEditor" Text="{Binding RenameDraft,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}"
+                     Visibility="{Binding Renaming,Converter={StaticResource BoolVisibility}}" FontFamily="Tahoma"
+                     FontSize="14" Padding="2,0" MinHeight="20" MaxLength="64"/>
+            <Button x:Name="OwnIpButton" Grid.Row="1" HorizontalAlignment="Left" Style="{StaticResource IpButton}"
+                    AutomationProperties.AutomationId="OwnIp" ToolTip="{Binding L[Копировать IP-адрес]}">
+              <TextBlock Text="{Binding OwnIp}" FontFamily="Tahoma" FontSize="13" FontWeight="Bold"/>
+            </Button>
+            <Button x:Name="StatusButton" Grid.Row="2" Style="{StaticResource Status}" ToolTip="{Binding Badge}"
+                    HorizontalAlignment="Left" AutomationProperties.Name="{Binding Badge}">
+              <TextBlock Text="{Binding Badge}" Foreground="White" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+            </Button>
+          </Grid>
+        </Grid>
+      </Border>
+      <Grid Grid.Row="3" Margin="11,0,11,9">
+        <TreeView x:Name="NetworkTree" ItemsSource="{Binding Networks}" Grid.IsSharedSizeScope="True" AutomationProperties.AutomationId="NetworkTree"/>
+        <TextBlock Text="{Binding EmptyMessage}" Visibility="{Binding Empty,Converter={StaticResource BoolVisibility}}"
+                   TextWrapping="Wrap" Foreground="{DynamicResource Muted}" Margin="12,22" VerticalAlignment="Top"/>
+      </Grid>
+      <Path Grid.RowSpan="4" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,2,2"
+            Stroke="{DynamicResource Muted}" StrokeThickness="1" Opacity=".65" Data="M 0,7 L 7,0 M 4,7 L 7,4"
+            shell:WindowChrome.ResizeGripDirection="BottomRight" Cursor="SizeNWSE"/>
+      <Border Grid.RowSpan="4" CornerRadius="8" BorderBrush="{DynamicResource Frame}" BorderThickness="1" IsHitTestVisible="False"/>
+    </Grid>
+  </Border>
 </Window>

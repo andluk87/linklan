@@ -262,5 +262,13 @@
   "Выберите язык": "Choose a language",
   "Имя компьютера: 1–64 байта": "Computer name: 1–64 UTF-8 bytes",
   "Роль": "Role",
-  "Администратор": "Administrator"
+  "Администратор": "Administrator",
+  "Вкл.": "On",
+  "Выкл.": "Off",
+  "Имя": "Name",
+  "Свернуть": "Minimize",
+  "Изменить имя": "Change name",
+  "Исключения брандмауэра": "Firewall exceptions",
+  "О программе…": "About…",
+  "Переключить VPN": "Toggle VPN"
 }

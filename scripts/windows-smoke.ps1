@@ -42,7 +42,11 @@ if(Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue){throw 'A
 # Actual WPF templates, bindings, retained rendering and dialogs execute on Windows.
 Run-Client @('--ui-check','--validation-dir',('"'+$validation+'"')) 180000
 $report=Get-Content (Join-Path $validation 'wpf-check.json') -Raw|ConvertFrom-Json
-if(-not $report.passed -or $report.cases.Count -ne 30){throw 'WPF layout matrix failed'}
+if(-not $report.passed -or $report.cases.Count -ne 40){throw 'WPF layout matrix failed'}
+foreach($width in 250,324,440,600){
+ $height=if($width -eq 250){350}else{434}
+ if(@($report.cases | Where-Object { $_.width -eq $width -and $_.height -eq $height -and $_.passed }).Count -ne 10){throw "Missing WPF cases for width $width"}
+}
 # Seed a prior-version DPAPI profile and verify identity/settings survive UI migration.
 Add-Type -AssemblyName System.Security
 $profile=Join-Path $env:APPDATA 'LinkLAN/profile.dpapi'
@@ -70,7 +74,7 @@ try {
  if(Get-Process -Id $workerId -ErrorAction SilentlyContinue){throw 'Go engine survived frontend exit'}
 }finally{if(-not $p.HasExited){$p.Kill($true)}}
 $migrated=Read-Profile
-if($migrated.Window.Width -ne 360 -or $migrated.Window.Height -ne 480 -or $migrated.WindowLayoutVersion -ne 1){throw 'Legacy wide window did not migrate to compact layout'}
+if($migrated.Window.Width -ne 324 -or $migrated.Window.Height -ne 480 -or $migrated.WindowLayoutVersion -ne 1){throw 'Legacy wide window did not migrate to compact layout'}
 # The next launch must preserve a deliberate size in the new layout.
 $migrated.Window.Width=420
 $updated=[Text.Encoding]::UTF8.GetBytes(($migrated|ConvertTo-Json -Depth 8 -Compress))

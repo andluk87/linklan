@@ -25,9 +25,9 @@ public sealed class MainShell
     {
         Engine = engine; this.args = args; Preview = preview; Window = (Window)XamlReader.Parse(Resource.Text("MainWindow.xaml")); Window.DataContext = VM;
         using (var stream = Resource.Open("logo.png")) { var image = new BitmapImage(); image.BeginInit(); image.CacheOption = BitmapCacheOption.OnLoad; image.StreamSource = stream; image.EndInit(); image.Freeze(); Find<Image>("BrandImage").Source = image; Window.Icon = image; }
-        Find<Button>("CloseButton").Click += (_, _) => Window.Close(); Find<Button>("MinimizeButton").Click += (_, _) => Hide(); Find<Button>("PowerButton").Click += async (_, _) => await Power(); Find<Button>("StatusButton").Click += (_, _) => { if (VM.State.Error != "") Dialog.Message(this, VM.L["Ошибка подключения"], VM.State.Error); }; Find<Button>("OwnIpButton").Click += (_, _) => Copy(VM.State.OwnIp);
+        Find<Button>("CloseButton").Click += (_, _) => Window.Close(); Find<Button>("MinimizeButton").Click += (_, _) => Hide(); Find<Button>("PowerButton").Click += async (_, _) => await Power(); Find<Button>("StatusButton").Click += (_, _) => { if (VM.HasError) Dialog.Message(this, VM.L["Ошибка подключения"], VM.State.Error); }; Find<Button>("OwnIpButton").Click += (_, _) => Copy(VM.State.OwnIp);
         Menu("SettingsMenu", () => OpenSettings()); Menu("ChangeNameMenu", BeginRename); Menu("FirewallMenu", async () => { if (Dialog.Confirm(this, VM.L["Исключения брандмауэра…"], VM.L["Разрешить LinkLAN в брандмауэре Windows?"])) await Run("firewall"); }); Menu("AdminMenu", Admin); Menu("ExitMenu", async () => await Quit()); Menu("CreateMenu", () => Dialogs.Network(this, true)); Menu("JoinMenu", () => Dialogs.Network(this, false));
-        Menu("DocsMenu", () => Open("https://github.com/andluk87/linklan#readme")); Menu("SupportMenu", () => Open("https://github.com/andluk87/linklan/issues")); Menu("UpdatesMenu", () => Open("https://github.com/andluk87/linklan/releases/latest")); Menu("AboutMenu", () => Dialog.Message(this, VM.L["О программе LinkLAN"], "LinkLAN " + VM.State.Version + "\nC# / WPF · Go / Wintun\nhttps://github.com/andluk87/linklan")); Menu("LogMenu", () => { string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "LinkLAN", "client.log"); if (File.Exists(path)) Open(path); else Dialog.Message(this, VM.L["Просмотреть журнал"], VM.L["Журнал пока пуст."]); });
+        Menu("DocsMenu", Help); Menu("SupportMenu", () => Open("https://github.com/andluk87/linklan/issues")); Menu("UpdatesMenu", () => Open("https://github.com/andluk87/linklan/releases/latest")); Menu("AboutMenu", () => Dialog.Message(this, VM.L["О программе LinkLAN"], "LinkLAN " + VM.State.Version + "\nC# / WPF · Go / Wintun\nhttps://github.com/andluk87/linklan")); Menu("LogMenu", () => { string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "LinkLAN", "client.log"); if (File.Exists(path)) Open(path); else Dialog.Message(this, VM.L["Просмотреть журнал"], VM.L["Журнал пока пуст."]); });
         Find<TextBlock>("ComputerNameText").MouseLeftButtonDown += (_, e) => { if (e.ClickCount == 2) { BeginRename(); e.Handled = true; } };
         Find<TextBox>("NameEditor").LostKeyboardFocus += async (_, _) => { if (VM.Renaming && !renamingBusy) await CommitRename(); };
         Tree.SelectedItemChanged += (_, e) => VM.SelectedNode = e.NewValue as NodeVM;
@@ -51,7 +51,7 @@ public sealed class MainShell
                 Dialogs.Properties(this, node);
             }
         };
-        Window.PreviewKeyDown += (_, e) => { if (VM.Renaming) { if (e.Key == Key.Escape) { CancelRename(); e.Handled = true; } else if (e.Key == Key.Enter) { _ = CommitRename(); e.Handled = true; } return; } if (e.Key == Key.F2) { BeginRename(); e.Handled = true; return; } if (e.Key == Key.Insert) { Dialogs.Network(this, true); e.Handled = true; } else if (e.Key == Key.Escape) { Hide(); e.Handled = true; } };
+        Window.PreviewKeyDown += Shortcut;
         Window.Closing += (_, e) =>
         {
             if (Exiting) return;
@@ -61,12 +61,44 @@ public sealed class MainShell
         }; Window.StateChanged += (_, _) => { if (Window.WindowState == WindowState.Minimized) Hide(); }; Window.SizeChanged += (_, _) => QueueSave(); Window.LocationChanged += (_, _) => QueueSave(); VM.ExpansionChanged += (_, _) => QueueSave();
         poll.Tick += async (_, _) => await Refresh(); save.Tick += async (_, _) => { save.Stop(); await SaveWindow(); }; SystemEvents.UserPreferenceChanged += ThemeChanged;
     }
+    void Help() => Open("https://github.com/andluk87/linklan#readme");
+
+    void Shortcut(object sender, KeyEventArgs e)
+    {
+        if (VM.Renaming)
+        {
+            if (e.Key == Key.Escape) { CancelRename(); e.Handled = true; }
+            else if (e.Key == Key.Enter) { _ = CommitRename(); e.Handled = true; }
+            return;
+        }
+        // A popup must consume Escape before the window can be sent to the tray.
+        if (Find<Menu>("TopMenu").IsKeyboardFocusWithin || Tree.ContextMenu?.IsOpen == true) return;
+        if (e.IsRepeat) return;
+        if (e.Key == Key.OemPlus && Keyboard.Modifiers == ModifierKeys.Shift)
+        {
+            e.Handled = true;
+            Dialogs.Network(this, false);
+            return;
+        }
+        if (Keyboard.Modifiers != ModifierKeys.None) return;
+        e.Handled = true;
+        switch (e.Key)
+        {
+            case Key.F1: Help(); break;
+            case Key.F2: BeginRename(); break;
+            case Key.Insert: Dialogs.Network(this, true); break;
+            case Key.Add: Dialogs.Network(this, false); break;
+            case Key.Escape: Hide(); break;
+            default: e.Handled = false; break;
+        }
+    }
+
     bool renamingBusy;
     public void BeginRename() { if (renamingBusy || Exiting) return; VM.RenameDraft = VM.ComputerName; VM.Renaming = true; var field = Find<TextBox>("NameEditor"); field.ToolTip = null; Window.Dispatcher.BeginInvoke(() => { if (VM.Renaming) { field.Focus(); field.SelectAll(); } }, DispatcherPriority.ApplicationIdle); }
     public void CancelRename() { if (renamingBusy) return; VM.Renaming = false; VM.RenameDraft = VM.ComputerName; }
     public async Task CommitRename() { if (!VM.Renaming || renamingBusy) return; string value = VM.RenameDraft.Trim(); if (value == VM.ComputerName) { CancelRename(); return; } var field = Find<TextBox>("NameEditor"); if (value.Length == 0 || System.Text.Encoding.UTF8.GetByteCount(value) > 64) { field.ToolTip = VM.L["Имя компьютера: 1–64 байта"]; field.Focus(); return; } renamingBusy = true; field.IsReadOnly = true; try { await Engine.Call("rename", new { deviceName = value }); VM.Apply(await Engine.State()); VM.Renaming = false; } catch (Exception error) { field.ToolTip = error.Message; field.Focus(); } finally { renamingBusy = false; field.IsReadOnly = false; } }
     void Menu(string name, Action action) => Find<MenuItem>(name).Click += (_, _) => action();
-    public async Task Initialize() { await Refresh(true); var p = VM.Settings; Appearance.Apply(p.Theme, true); VM.RefreshAppearance(); Window.Width = LayoutPolicy.RestoreWidth(p); Window.Height = p.Window.Height >= 350 ? p.Window.Height : 500; if (p.WindowDip && p.Window.Positioned) { var area = SystemParameters.VirtualScreenWidth; double x = p.Window.X, y = p.Window.Y; if (x + Window.Width > SystemParameters.VirtualScreenLeft && x < SystemParameters.VirtualScreenLeft + area && y + 32 > SystemParameters.VirtualScreenTop && y < SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight) { Window.Left = x; Window.Top = y; Window.WindowStartupLocation = WindowStartupLocation.Manual; } else Window.WindowStartupLocation = WindowStartupLocation.CenterScreen; } else Window.WindowStartupLocation = WindowStartupLocation.CenterScreen; ready = true; lastConnected = VM.Connected; }
+    public async Task Initialize() { await Refresh(true); var p = VM.Settings; Appearance.Apply(p.Theme, true); VM.RefreshAppearance(); Window.Width = LayoutPolicy.RestoreWidth(p); Window.Height = LayoutPolicy.RestoreHeight(p); if (p.WindowDip && p.Window.Positioned) { var area = SystemParameters.VirtualScreenWidth; double x = p.Window.X, y = p.Window.Y; if (x + Window.Width > SystemParameters.VirtualScreenLeft && x < SystemParameters.VirtualScreenLeft + area && y + 32 > SystemParameters.VirtualScreenTop && y < SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight) { Window.Left = x; Window.Top = y; Window.WindowStartupLocation = WindowStartupLocation.Manual; } else Window.WindowStartupLocation = WindowStartupLocation.CenterScreen; } else Window.WindowStartupLocation = WindowStartupLocation.CenterScreen; ready = true; lastConnected = VM.Connected; }
     public void Start() { Window.Show(); if (!Preview) { tray = new NativeTray(Window, Restore, () => TrayMenu(), async () => await Quit()); if (tray.Available && !args.Contains("--show") && VM.Settings.Server != "" && (args.Contains("--start-in-tray") || VM.Settings.StartInTray)) Window.Hide(); } poll.Start(); if (!Preview && VM.Settings.Server == "") OpenSettings(4); }
     public void Restore() { Window.Show(); Window.ShowInTaskbar = true; Window.WindowState = WindowState.Normal; Window.Activate(); }
     public void Hide() { if (Preview || tray?.Available != true) { Window.WindowState = WindowState.Minimized; return; } Window.Hide(); Window.ShowInTaskbar = false; }
@@ -138,8 +170,10 @@ public sealed class MainShell
             node.Ip == ip && VM.Networks.Any(n => n.Id == id && n.Children.Contains(node));
         Add(menu, "Копировать IP-адрес", () => Copy(node.Ip), hasIp);
         Add(menu, "Копировать имя", () => Copy(node.Name));
+        menu.Items.Add(new Separator());
         Add(menu, "Пинг", () => { if (Active()) Launch("ping.exe", "-t", "-S", node.Network.Ip, ip); }, Active());
         Add(menu, "Общие папки", () => { if (Active()) Open("\\\\" + ip); }, Active());
+        menu.Items.Add(new Separator());
         Add(menu, "Удалённый рабочий стол", () => { if (Active()) Launch("mstsc.exe", "/v:" + ip); }, Active());
         menu.Items.Add(new Separator());
         Add(menu, "Свойства", () => Dialogs.Properties(this, node));
@@ -165,6 +199,6 @@ public sealed class MainShell
     }
     void Add(ContextMenu menu, string label, Action action, bool enabled = true) { var item = new MenuItem { Header = VM.L[label], IsEnabled = enabled }; item.Click += (_, _) => action(); menu.Items.Add(item); }
     void QueueSave() { if (!ready || Exiting || Preview) return; save.Stop(); save.Start(); }
-    public async Task SaveWindow() { if (!ready || Preview || saving) return; saving = true; try { var r = Window.WindowState == WindowState.Normal ? new Rect(Window.Left, Window.Top, Window.Width, Window.Height) : Window.RestoreBounds; if (!double.IsNaN(r.X) && r.Width >= 320 && r.Height >= 350) await Engine.Call("settings", new { window = new WindowPosition { X = (int)r.X, Y = (int)r.Y, Width = (int)r.Width, Height = (int)r.Height, Positioned = true }, expanded = VM.Expanded }); } catch (Exception e) { Program.Log(e); } finally { saving = false; } }
+    public async Task SaveWindow() { if (!ready || Preview || saving) return; saving = true; try { var r = Window.WindowState == WindowState.Normal ? new Rect(Window.Left, Window.Top, Window.Width, Window.Height) : Window.RestoreBounds; if (!double.IsNaN(r.X) && r.Width >= LayoutPolicy.MinimumWidth && r.Height >= LayoutPolicy.MinimumHeight) await Engine.Call("settings", new { window = new WindowPosition { X = (int)r.X, Y = (int)r.Y, Width = (int)r.Width, Height = (int)r.Height, Positioned = true }, expanded = VM.Expanded }); } catch (Exception e) { Program.Log(e); } finally { saving = false; } }
     static T? Ancestor<T>(DependencyObject? element) where T : DependencyObject { while (element != null) { if (element is T value) return value; element = element is Visual ? VisualTreeHelper.GetParent(element) : LogicalTreeHelper.GetParent(element); } return null; }
 }

@@ -95,8 +95,9 @@ public sealed class MainVM : Observable
     public PublicState State { get; private set; } = new(); public Preferences Settings => State.Settings;
     public string ComputerName => Settings.DeviceName; public string OwnIp => string.IsNullOrEmpty(State.OwnIp) ? "—" : State.OwnIp;
     public bool Connected => State.Connected; public bool Waiting => !Connected && (State.Wanted || State.Busy && !State.ApiReady);
+    public bool HasError => !Connected && !string.IsNullOrEmpty(State.Error);
     public string PowerText => Connected ? "ON" : Waiting ? "…" : "OFF";
-    public string Badge => L[Connected ? "В сети" : !string.IsNullOrEmpty(State.Error) ? "Ошибка подключения" : Waiting ? State.Reconnecting ? "Переподключение…" : "Подключение…" : "Не в сети"];
+    public string Badge => L[Connected ? "В сети" : HasError ? "Ошибка подключения" : Waiting ? State.Reconnecting ? "Переподключение…" : "Подключение…" : "Не в сети"];
     public string EmptyMessage => State.Busy ? L["Подключение…"] : L["Создайте сеть или присоединитесь к существующей."];
     public bool Empty => Networks.Count == 0;
     public NodeVM? SelectedNode { get; set; }
@@ -132,7 +133,7 @@ public sealed class MainVM : Observable
             var peers = n.Peers.Select(p => p.Id).ToHashSet(); for (int j = node.Children.Count - 1; j >= 0; j--) if (!peers.Contains(node.Children[j].Id)) node.Children.RemoveAt(j);
             for (int j = 0; j < n.Peers.Count; j++) { var p = n.Peers[j]; var child = node.Children.FirstOrDefault(v => v.Id == p.Id); if (child == null) { child = new(this, n, p); node.Children.Insert(j, child); } else { child.Update(n, p); int index = node.Children.IndexOf(child); if (index != j) node.Children.Move(index, j); } }
         }
-        foreach (var name in new[] { nameof(Settings), nameof(ComputerName), nameof(OwnIp), nameof(Connected), nameof(Waiting), nameof(PowerText), nameof(Badge), nameof(EmptyMessage), nameof(Empty), nameof(State) }) Changed(name);
+        foreach (var name in new[] { nameof(Settings), nameof(ComputerName), nameof(OwnIp), nameof(Connected), nameof(Waiting), nameof(HasError), nameof(PowerText), nameof(Badge), nameof(EmptyMessage), nameof(Empty), nameof(State) }) Changed(name);
         if (previousLanguage != L.Language) { RefreshAppearance(); CultureChanged?.Invoke(); }
         CommandManager.InvalidateRequerySuggested();
     }
