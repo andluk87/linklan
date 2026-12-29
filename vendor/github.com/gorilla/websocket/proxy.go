@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strings"
 )
 
 type netDialerFunc func(network, addr string) (net.Conn, error)
@@ -70,8 +69,9 @@ func (hpd *httpProxyDialer) Dial(network string, addr string) (net.Conn, error) 
 
 	if resp.StatusCode != 200 {
 		conn.Close()
-		f := strings.SplitN(resp.Status, " ", 2)
-		return nil, errors.New(f[1])
+		// LinkLAN: a proxy can omit the reason phrase. Do not index it or
+		// pass arbitrary server text (which may contain secrets) to logs.
+		return nil, errors.New("HTTP proxy: " + http.StatusText(resp.StatusCode))
 	}
 	return conn, nil
 }
