@@ -94,7 +94,12 @@ public static class UiChecks
         Assert(MainShell.ViewerPath(files.Contains) == BundledViewer, "bundled Viewer fallback failed");
         Assert(Commands()[0].FontWeight == FontWeights.Bold && MainShell.FullControl.Label == labels[0],
             "default action is not marked as full control");
-        Assert(MainShell.UniqueViewerName(peer) == null, "duplicate names could select the wrong port");
+        // The large fixture keeps duplicate names in preview-0 and uses preview-1 for live actions.
+        var duplicate = shell.VM.Networks.Single(n => n.Id == "preview-0").Children[1];
+        Assert(MainShell.UniqueViewerName(duplicate) == null && MainShell.UniqueViewerName(peer) == peer.Name,
+            "ambiguous and unique names were not distinguished");
+        Assert(!MainShell.ActivePeer(shell.VM, duplicate, duplicate.Ip, false),
+            "an inactive network could launch Viewer");
         Assert(MainShell.ActivePeer(shell.VM, peer, peer.Ip, false) &&
             !MainShell.ActivePeer(shell.VM, peer, peer.Ip, true) &&
             !MainShell.ActivePeer(shell.VM, peer, "10.0.0.99", false), "viewer target guards failed");
