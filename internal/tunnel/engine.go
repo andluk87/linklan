@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +35,8 @@ type PeerStatus struct {
 }
 type peer struct {
 	info       model.Peer
+	ip         netip.Addr
+	discovery  packetLimit
 	channel    *protocol.Channel
 	direct     *net.UDPAddr
 	lastDirect time.Time
@@ -46,6 +49,7 @@ type Engine struct {
 	session         model.TunnelSession
 	self            protocol.ID
 	network         protocol.ID
+	lan             virtualLAN
 	private         *ecdh.PrivateKey
 	key             []byte
 	conn            *net.UDPConn
@@ -126,6 +130,7 @@ func Start(parent context.Context, api *API, network string, factory AdapterFact
 	if err = api.Call(ctx, "POST", "/devices/"+profile.DeviceID+"/session", body, &e.session); err != nil {
 		return cleanup(err)
 	}
+	e.lan = newVirtualLAN(e.network, e.session.Network)
 	e.key, err = base64.RawURLEncoding.DecodeString(e.session.RelayKey)
 	if err != nil || len(e.key) != 32 {
 		return cleanup(fmt.Errorf("Некорректный ключ relay"))
@@ -191,8 +196,10 @@ func (e *Engine) update(peers []model.Peer) error {
 		}
 		cacheKey := p.ID + "|" + p.EphemeralKey
 		old := e.channels[cacheKey]
+		ip, _ := netip.ParseAddr(p.IP)
 		if old != nil && old.info.EphemeralKey == p.EphemeralKey {
 			old.info = p
+			old.ip = ip
 			next[id] = old
 			continue
 		}
@@ -208,7 +215,7 @@ func (e *Engine) update(peers []model.Peer) error {
 			e.cancel()
 			return fmt.Errorf("Ротация ключей сеанса")
 		}
-		current := &peer{info: p, channel: ch, latency: -1}
+		current := &peer{info: p, ip: ip, channel: ch, latency: -1}
 		next[id] = current
 		e.channels[cacheKey] = current
 	}
@@ -317,23 +324,7 @@ func (e *Engine) readAdapter() {
 			e.failRead("адаптера", err)
 			return
 		}
-		source, destination, err := protocol.IPv4(buf[:n])
-		if err != nil {
-			continue
-		}
-		own := net.ParseIP(e.session.Network.IP).To4()
-		if own == nil || string(source[:]) != string(own) {
-			continue
-		}
-		e.mu.Lock()
-		for _, p := range e.peers {
-			ip := net.ParseIP(p.info.IP).To4()
-			if ip != nil && string(destination[:]) == string(ip) {
-				e.route(p, protocol.Data, buf[:n])
-				break
-			}
-		}
-		e.mu.Unlock()
+		e.forwardIPv4(buf[:n])
 	}
 }
 func (e *Engine) receive() {
@@ -414,10 +405,7 @@ func (e *Engine) receive() {
 				}
 			}
 		case protocol.Data:
-			source, destination, err := protocol.IPv4(payload)
-			peerIP := net.ParseIP(p.info.IP).To4()
-			own := net.ParseIP(e.session.Network.IP).To4()
-			if err == nil && peerIP != nil && own != nil && string(source[:]) == string(peerIP) && string(destination[:]) == string(own) {
+			if e.lan.accepts(p, payload) {
 				if !isRelay {
 					p.direct = remote
 					p.lastDirect = time.Now()
