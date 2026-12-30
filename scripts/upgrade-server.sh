@@ -2,8 +2,8 @@
 # Update a running LinkLAN HTTPS deployment. No client, site or gateway replacement.
 set -euo pipefail
 umask 077
-version=0.8.0
-sha=62721129c68a15b6ae40aa3ad17926c8bd765098fd916518acbc1f6ea1094f2c
+version=0.8.3
+sha=6a236481026398df5f94b20437860ad834897f6302432ad6d64d5a029e00a45c
 host=${LINKLAN_HOST:-linklan.lknet.ru}
 port=${LINKLAN_PORT:-8191}
 fail() { echo "$*" >&2; exit 1; }
@@ -106,7 +106,7 @@ PY
 fi
 
 # Keep subsequent local rebuilds consistent with the server images. Do not
-# install the historical upgrade script shipped inside the 0.8.0 source ZIP.
+# replace this updater with the earlier revision inside the source archive.
 for item in "${items[@]}"; do
     mkdir -p "$(dirname "$item")" "$backup/previous/$(dirname "$item")"
     if [[ -e $item ]]; then mv "$item" "$backup/previous/$item"; fi
