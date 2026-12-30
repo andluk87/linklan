@@ -6,8 +6,10 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"linklan/internal/desktop"
+	"linklan/internal/diagnostics"
 	"linklan/internal/model"
 	"linklan/internal/tunnel"
 	"log/slog"
@@ -17,7 +19,10 @@ import (
 	"time"
 )
 
-type Options struct{ Preview, Large bool }
+type Options struct {
+	Preview, Large bool
+	Journal        *diagnostics.Client
+}
 type echo struct {
 	Measured, Reachable bool
 	RTT                 time.Duration
@@ -38,6 +43,7 @@ type Controller struct {
 	userID, deviceID, activeID, lastError, message string
 	revision, serverSerial, connectSerial          uint64
 	busy, wanted, reconnecting, probing            bool
+	loginRejected                                  bool
 	connectCancel                                  context.CancelFunc
 }
 
@@ -70,13 +76,13 @@ func (c *Controller) fail(e error) {
 	if e == nil {
 		return
 	}
-	slog.Warn("ui_operation_failed", "error", e.Error())
+	// Transport errors can contain the full URL, including an invitation.
+	slog.Warn("ui_operation_failed", "status", apiStatus(e))
 	c.mu.Lock()
 	c.lastError = e.Error()
 	c.revision++
 	c.mu.Unlock()
 }
-func (c *Controller) note(s string) { c.mu.Lock(); c.message = s; c.revision++; c.mu.Unlock() }
 func (c *Controller) State() State {
 	c.mu.Lock()
 	cfg := c.store.Snapshot()
@@ -140,13 +146,7 @@ func (c *Controller) State() State {
 func (c *Controller) loop() {
 	ticker := time.NewTicker(4 * time.Second)
 	defer ticker.Stop()
-	c.runOperation(func(ctx context.Context) error {
-		cfg := c.store.Snapshot()
-		if cfg.Server == "" {
-			return nil
-		}
-		return c.attach(ctx, cfg.Server, cfg.DeviceName)
-	})
+	c.syncServer(true)
 	ticks := 0
 	for {
 		select {
@@ -156,31 +156,61 @@ func (c *Controller) loop() {
 			ticks++
 			c.probe()
 			if ticks%4 == 0 {
-				c.mu.Lock()
-				idle := !c.busy
-				c.mu.Unlock()
-				if idle {
-					go c.runOperation(c.refresh)
-				}
-			}
-			c.mu.Lock()
-			retry := c.api == nil && !c.busy && ticks%8 == 0
-			c.mu.Unlock()
-			if retry {
-				go c.runOperation(func(ctx context.Context) error {
-					cfg := c.store.Snapshot()
-					if cfg.Server == "" {
-						return nil
-					}
-					return c.attach(ctx, cfg.Server, cfg.DeviceName)
-				})
+				go c.syncServer(ticks%8 == 0)
 			}
 		}
 	}
 }
+
+// Decide what to sync after acquiring the operation lock. An empty refresh
+// must never compete with a login retry or queue behind a user's command.
+func (c *Controller) syncServer(retryLogin bool) {
+	if !c.operations.TryLock() {
+		return
+	}
+	defer c.operations.Unlock()
+	if c.ctx.Err() != nil {
+		return
+	}
+	c.mu.Lock()
+	attached, rejected := c.api != nil, c.loginRejected
+	c.mu.Unlock()
+	if !attached {
+		if !retryLogin || rejected {
+			return
+		}
+		cfg := c.store.Snapshot()
+		if cfg.Server != "" {
+			err := c.runOperationLocked(func(ctx context.Context) error {
+				return c.attach(ctx, cfg.Server, cfg.DeviceName)
+			})
+			if accessDenied(err) {
+				c.mu.Lock()
+				c.loginRejected = true
+				c.mu.Unlock()
+			}
+		}
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.ctx, 75*time.Second)
+	defer cancel()
+	if err := c.refresh(ctx); err != nil && c.ctx.Err() == nil {
+		// A temporary failure to fetch the list is not a tunnel failure.
+		if errors.Is(err, errAccessLost) {
+			c.fail(err)
+		} else {
+			slog.Warn("network_sync_failed", "status", apiStatus(err))
+		}
+	}
+}
+
 func (c *Controller) runOperation(f func(context.Context) error) error {
 	c.operations.Lock()
 	defer c.operations.Unlock()
+	return c.runOperationLocked(f)
+}
+
+func (c *Controller) runOperationLocked(f func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(c.ctx, 75*time.Second)
 	defer cancel()
 	if e := ctx.Err(); e != nil {
@@ -259,9 +289,10 @@ func (c *Controller) attach(ctx context.Context, server, name string) error {
 	if e = c.store.Update(func(cfg *tunnel.Config) { cfg.Server = normalized; cfg.DeviceName = name }); e != nil {
 		return e
 	}
-	c.disconnect(false)
 	c.mu.Lock()
+	c.disconnectLocked()
 	c.api = a
+	c.loginRejected = false
 	c.views = views
 	c.deviceID = a.Profile().DeviceID
 	c.userID = a.User.ID
@@ -278,9 +309,12 @@ func (c *Controller) attach(ctx context.Context, server, name string) error {
 	}
 	return nil
 }
+
+var errAccessLost = errors.New("Доступ к сети прекращён")
+
 func (c *Controller) refresh(ctx context.Context) error {
 	c.mu.Lock()
-	a, serial := c.api, c.serverSerial
+	a, serial, connection := c.api, c.serverSerial, c.connectSerial
 	c.mu.Unlock()
 	if a == nil {
 		return nil
@@ -290,30 +324,43 @@ func (c *Controller) refresh(ctx context.Context) error {
 		return e
 	}
 	c.mu.Lock()
-	if serial != c.serverSerial {
+	if serial != c.serverSerial || connection != c.connectSerial {
 		c.mu.Unlock()
 		return nil
 	}
 	c.views = views
 	c.revision++
-	active, wanted := c.activeID, c.wanted
-	c.mu.Unlock()
-	if wanted {
-		allowed := false
+	if c.wanted {
 		for _, v := range views {
-			if v.Network.ID == active && v.Network.Status == "approved" && !v.Network.Blocked {
-				allowed = true
+			if v.Network.ID == c.activeID && v.Network.Status == "approved" && !v.Network.Blocked {
+				c.mu.Unlock()
+				return nil
 			}
 		}
-		if !allowed {
-			c.disconnect(true)
-			return fmt.Errorf("Доступ к сети прекращён")
-		}
+		c.disconnectLocked()
+		c.mu.Unlock()
+		c.disableAutoConnect()
+		return errAccessLost
 	}
+	c.mu.Unlock()
 	return nil
 }
 func (c *Controller) disconnect(save bool) {
 	c.mu.Lock()
+	c.disconnectLocked()
+	c.mu.Unlock()
+	if save {
+		c.disableAutoConnect()
+	}
+}
+
+func (c *Controller) disableAutoConnect() {
+	if e := c.store.Update(func(cfg *tunnel.Config) { cfg.AutoConnect = false }); e != nil {
+		c.fail(e)
+	}
+}
+
+func (c *Controller) disconnectLocked() {
 	c.connectSerial++
 	if c.connectCancel != nil {
 		c.connectCancel()
@@ -323,14 +370,9 @@ func (c *Controller) disconnect(save bool) {
 	c.wanted = false
 	c.reconnecting = false
 	c.activeID = ""
+	c.message = ""
 	c.echoes = map[string]echo{}
 	c.revision++
-	c.mu.Unlock()
-	if save {
-		if e := c.store.Update(func(cfg *tunnel.Config) { cfg.AutoConnect = false }); e != nil {
-			c.fail(e)
-		}
-	}
 }
 func (c *Controller) connect(id string) error {
 	c.mu.Lock()
@@ -356,9 +398,14 @@ func (c *Controller) connect(id string) error {
 	if e := c.store.Update(func(cfg *tunnel.Config) { cfg.NetworkID = id; cfg.AutoConnect = true }); e != nil {
 		return e
 	}
-	c.disconnect(false)
 	ctx, cancel := context.WithCancel(c.ctx)
 	c.mu.Lock()
+	if ctx.Err() != nil {
+		c.mu.Unlock()
+		cancel()
+		return ctx.Err()
+	}
+	c.disconnectLocked()
 	c.connectCancel = cancel
 	c.wanted = true
 	c.activeID = id
@@ -366,60 +413,7 @@ func (c *Controller) connect(id string) error {
 	serial := c.connectSerial
 	c.revision++
 	c.mu.Unlock()
-	allow := c.store.Snapshot().FirewallAllowed
-	go func() {
-		c.engineMu.Lock()
-		defer c.engineMu.Unlock()
-		backoff := 2 * time.Second
-		for ctx.Err() == nil {
-			engine, e := tunnel.Start(ctx, a, id, func(n model.Network) (tunnel.Adapter, error) { return tunnel.NewAdapterWithFirewall(n, allow) }, c.note)
-			if e == nil {
-				c.mu.Lock()
-				if serial == c.connectSerial && ctx.Err() == nil {
-					c.engine = engine
-					c.reconnecting = false
-					c.lastError = ""
-					c.revision++
-				}
-				c.mu.Unlock()
-				<-engine.Done()
-				engine.Close()
-				c.mu.Lock()
-				if serial == c.connectSerial {
-					c.engine = nil
-					c.reconnecting = true
-					c.echoes = map[string]echo{}
-					c.revision++
-				}
-				c.mu.Unlock()
-				backoff = 2 * time.Second
-			} else if ctx.Err() == nil {
-				c.mu.Lock()
-				current := serial == c.connectSerial
-				c.mu.Unlock()
-				if current {
-					c.fail(e)
-				}
-				if ae, ok := e.(tunnel.APIError); ok && (ae.Status == 401 || ae.Status == 403) {
-					if current {
-						c.disconnect(false)
-					}
-					return
-				}
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(backoff):
-			}
-			if backoff < 30*time.Second {
-				backoff *= 2
-				if backoff > 30*time.Second {
-					backoff = 30 * time.Second
-				}
-			}
-		}
-	}()
+	go c.runConnection(ctx, serial, a, id, c.store.Snapshot().FirewallAllowed)
 	return nil
 }
 func (c *Controller) probe() {
@@ -557,6 +551,8 @@ func (c *Controller) Handle(method string, raw json.RawMessage) (any, error) {
 		}
 	}
 	switch method {
+	case "diagnostics":
+		return c.diagnostics()
 	case "check-updates":
 		if c.opts.Preview {
 			return releaseInfo{Version: model.Version}, nil

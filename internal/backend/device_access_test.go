@@ -33,10 +33,15 @@ func TestDeviceAccessProofRejectsReplayAndWrongKey(t *testing.T) {
 	if s.verifyDeviceAccess(ctx, tampered) == nil {
 		t.Fatal("changed name accepted")
 	}
+	m.SetError("ERR temporary failure")
+	if e := s.verifyDeviceAccess(ctx, b); e != errRedisUnavailable {
+		t.Fatal("storage failure mistaken for a bad device proof", e)
+	}
+	m.SetError("")
 	if e := s.verifyDeviceAccess(ctx, b); e != nil {
 		t.Fatal("valid proof rejected", e)
 	}
-	if s.verifyDeviceAccess(ctx, b) == nil {
+	if s.verifyDeviceAccess(ctx, b) != forbidden() {
 		t.Fatal("proof replay accepted")
 	}
 	b.Challenge = auth.Random(32)

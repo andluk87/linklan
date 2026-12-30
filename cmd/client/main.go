@@ -14,10 +14,23 @@ import (
 	"time"
 
 	"linklan/internal/desktop"
+	"linklan/internal/diagnostics"
 	"linklan/internal/model"
 	"linklan/internal/tunnel"
 	"linklan/internal/uibridge"
 )
+
+func clientLog(dir string) *diagnostics.Client {
+	journal := diagnostics.New(dir)
+	slog.SetDefault(slog.New(slog.NewJSONHandler(journal, nil)))
+	slog.Info("client_started")
+	// Runtime dumps are separate and are never part of a shared report.
+	if crash, err := os.OpenFile(filepath.Join(dir, "crash.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); err == nil {
+		debug.SetCrashOutput(crash, debug.CrashOptions{})
+		crash.Close()
+	}
+	return journal
+}
 
 func main() {
 	bridge := flag.Bool("ui-bridge", false, "Internal WPF parent/child transport")
@@ -56,6 +69,7 @@ func main() {
 	}
 	if *bridge {
 		var store *tunnel.Store
+		var journal *diagnostics.Client
 		if *preview || *largePreview {
 			store = &tunnel.Store{Data: tunnel.Config{Theme: *previewTheme, Language: *previewLanguage, DeviceName: "DESKTOP-8QR3913", Profiles: map[string]tunnel.Profile{}}}
 		} else {
@@ -72,13 +86,10 @@ func main() {
 			root, _ := os.UserConfigDir()
 			dir := filepath.Join(root, "LinkLAN")
 			os.MkdirAll(dir, 0700)
-			if logFile, e := os.OpenFile(filepath.Join(dir, "client.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); e == nil {
-				defer logFile.Close()
-				slog.SetDefault(slog.New(slog.NewJSONHandler(logFile, nil)))
-				debug.SetCrashOutput(logFile, debug.CrashOptions{})
-			}
+			journal = clientLog(dir)
+			defer slog.Info("client_stopped")
 		}
-		if err := uibridge.Serve(store, uibridge.Options{Preview: *preview || *largePreview, Large: *largePreview}, os.Stdin, os.Stdout); err != nil {
+		if err := uibridge.Serve(store, uibridge.Options{Journal: journal, Preview: *preview || *largePreview, Large: *largePreview}, os.Stdin, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -141,13 +152,8 @@ func main() {
 	root, _ := os.UserConfigDir()
 	logDir := filepath.Join(root, "LinkLAN")
 	os.MkdirAll(logDir, 0700)
-	logFile, logErr := os.OpenFile(filepath.Join(logDir, "client.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-	if logErr == nil {
-		defer logFile.Close()
-		slog.SetDefault(slog.New(slog.NewJSONHandler(logFile, nil)))
-		debug.SetCrashOutput(logFile, debug.CrashOptions{})
-		slog.Info("client_started", "version", model.Version)
-	}
+	clientLog(logDir)
+	defer slog.Info("client_stopped")
 	store, e := tunnel.LoadStore()
 	if e != nil {
 		fmt.Fprintln(os.Stderr, e)
@@ -184,8 +190,16 @@ func main() {
 			fmt.Fprintln(os.Stderr, e)
 			os.Exit(1)
 		}
-		defer engine.Close()
-		<-engine.Done()
+		for engine != nil {
+			<-engine.Done()
+			previous := engine
+			engine, e = previous.Renew(ctx)
+			previous.Close()
+			if e != nil {
+				fmt.Fprintln(os.Stderr, e)
+				os.Exit(1)
+			}
+		}
 		return
 	}
 	if e = desktop.RunWithOptions(store, desktop.Options{StartHidden: *startHidden}); e != nil {

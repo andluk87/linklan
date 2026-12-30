@@ -5,11 +5,14 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/redis/go-redis/v9"
 	"linklan/internal/auth"
 	"linklan/internal/model"
 )
@@ -54,8 +57,11 @@ func (s *Server) registerDevice(w http.ResponseWriter, r *http.Request) error {
 		)
 		SELECT id::text,user_id::text,name,public_key,blocked FROM registered`,
 		d.ID, d.UserID, d.Name, d.PublicKey, b.Version).Scan(&d.ID, &d.UserID, &d.Name, &d.PublicKey, &d.Blocked)
-	if e != nil {
+	if errors.Is(e, pgx.ErrNoRows) {
 		return forbidden()
+	}
+	if e != nil {
+		return errPostgresUnavailable
 	}
 	s.audit(r.Context(), d.UserID, "device_registered", d.ID)
 	output(w, 200, d)
@@ -88,7 +94,7 @@ func (s *Server) challenge(w http.ResponseWriter, r *http.Request) error {
 	}
 	c := auth.Random(32)
 	if e := s.redis.Set(r.Context(), "challenge:"+id+":"+auth.HashToken(c), who(r).Session, 30*time.Second).Err(); e != nil {
-		return e
+		return errRedisUnavailable
 	}
 	output(w, 200, map[string]string{"challenge": c})
 	return nil
@@ -124,9 +130,8 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) error {
 	if e != nil || !ed25519.Verify(pub, []byte(proof), sig) {
 		return forbidden()
 	}
-	challenge, e := s.redis.GetDel(r.Context(), "challenge:"+id+":"+auth.HashToken(b.Challenge)).Result()
-	if e != nil || challenge != who(r).Session {
-		return forbidden()
+	if e := s.consumeChallenge(r.Context(), "challenge:"+id+":"+auth.HashToken(b.Challenge), who(r).Session); e != nil {
+		return e
 	}
 	if b.LocalEndpoint != "" {
 		a, e := net.ResolveUDPAddr("udp4", b.LocalEndpoint)
@@ -136,13 +141,19 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) error {
 	}
 	var n model.Network
 	e = s.db.QueryRow(r.Context(), `SELECT n.id::text,n.name,n.description,n.owner_id::text,n.subnet::text,n.mode,n.max_members,n.blocked,host(m.virtual_ip),m.status FROM networks n JOIN network_members m ON m.network_id=n.id WHERE n.id=$1 AND m.device_id=$2 AND m.status='approved' AND NOT n.blocked`, b.NetworkID, id).Scan(&n.ID, &n.Name, &n.Description, &n.OwnerID, &n.Subnet, &n.Mode, &n.MaxMembers, &n.Blocked, &n.IP, &n.Status)
-	if e != nil {
+	if errors.Is(e, pgx.ErrNoRows) {
 		return forbidden()
+	}
+	if e != nil {
+		return errPostgresUnavailable
 	}
 	a := model.RelayAuth{Key: auth.Random(32), NetworkID: n.ID, EphemeralKey: b.EphemeralKey, Signature: b.Signature, Challenge: b.Challenge, LocalEndpoint: b.LocalEndpoint, UserID: d.UserID, AuthSession: who(r).Session, Generation: auth.Random(16)}
 	raw, _ := json.Marshal(a)
-	if e = s.redis.Set(r.Context(), "auth:"+id, raw, 180*time.Second).Err(); e != nil {
-		return e
+	// SET GET reports whether this same atomic write replaced a live session.
+	// Redis returns Nil on the first successful write for this device.
+	previous := s.redis.SetArgs(r.Context(), "auth:"+id, raw, redis.SetArgs{TTL: 180 * time.Second, Get: true}).Err()
+	if previous != nil && !errors.Is(previous, redis.Nil) {
+		return errRedisUnavailable
 	}
 	s.redis.Del(r.Context(), "endpoint:"+id)
 	s.db.Exec(r.Context(), `UPDATE devices SET last_seen=now() WHERE id=$1`, id)
@@ -151,6 +162,11 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) error {
 		return e
 	}
 	s.event(r.Context(), n.ID, "", "peer_online")
+	if previous == nil {
+		s.diagnostics.add(r.Pattern, 200, "vpn_replaced")
+	} else {
+		s.diagnostics.add(r.Pattern, 200, "vpn_started")
+	}
 	output(w, 200, model.TunnelSession{RelayAddress: s.cfg.Relay, STUNAddress: s.cfg.STUN, RelayKey: a.Key, Generation: a.Generation, Network: n, Peers: peers})
 	return nil
 }
@@ -164,16 +180,19 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) error {
 		return e
 	}
 	raw, e := s.redis.Get(r.Context(), "auth:"+id).Bytes()
+	if errors.Is(e, redis.Nil) {
+		return errVPNMissing
+	}
 	if e != nil {
-		return apiError{409, "Сеанс VPN завершён"}
+		return errRedisUnavailable
 	}
 	var a model.RelayAuth
 	if json.Unmarshal(raw, &a) != nil || a.Generation != b.Generation || a.AuthSession != who(r).Session {
-		return apiError{409, "Сеанс VPN заменён"}
+		return errVPNChanged
 	}
 	var ok bool
 	if e = s.db.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM network_members m JOIN networks n ON n.id=m.network_id WHERE m.network_id=$1 AND m.device_id=$2 AND m.status='approved' AND NOT n.blocked)`, a.NetworkID, id).Scan(&ok); e != nil {
-		return e
+		return errPostgresUnavailable
 	}
 	if !ok {
 		s.revokeSessionIfCurrent(r.Context(), id, a.NetworkID, raw)
@@ -181,10 +200,10 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) error {
 	}
 	result, e := s.redis.Eval(r.Context(), `if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('EXPIRE',KEYS[1],180) end;return 0`, []string{"auth:" + id}, string(raw)).Int()
 	if e != nil {
-		return e
+		return errRedisUnavailable
 	}
 	if result != 1 {
-		return apiError{409, "Сеанс VPN заменён"}
+		return errVPNChanged
 	}
 	s.db.Exec(r.Context(), `UPDATE devices SET last_seen=now() WHERE id=$1`, id)
 	output(w, 200, map[string]bool{"ok": true})
@@ -199,10 +218,19 @@ func (s *Server) disconnect(w http.ResponseWriter, r *http.Request) error {
 	if e := decode(w, r, &b); e != nil {
 		return e
 	}
-	raw, _ := s.redis.Get(r.Context(), "auth:"+id).Bytes()
+	raw, err := s.redis.Get(r.Context(), "auth:"+id).Bytes()
+	if err != nil && !errors.Is(err, redis.Nil) {
+		return errRedisUnavailable
+	}
 	var a model.RelayAuth
 	if json.Unmarshal(raw, &a) == nil && a.Generation == b.Generation {
-		s.revokeSessionIfCurrent(r.Context(), id, a.NetworkID, raw)
+		removed, err := s.revokeSessionIfCurrent(r.Context(), id, a.NetworkID, raw)
+		if err != nil {
+			return errRedisUnavailable
+		}
+		if removed {
+			s.diagnostics.add(r.Pattern, 200, "vpn_ended")
+		}
 	}
 	output(w, 200, map[string]bool{"ok": true})
 	return nil
@@ -218,19 +246,19 @@ func (s *Server) peerList(ctx context.Context, network, user string) ([]model.Pe
 		  AND (m.status='approved' OR d.user_id=$2 OR EXISTS (SELECT 1 FROM networks WHERE id=$1 AND owner_id=$2))
 		ORDER BY m.joined_at`, network, user)
 	if e != nil {
-		return nil, e
+		return nil, errPostgresUnavailable
 	}
 	defer rows.Close()
 	out := []model.Peer{}
 	for rows.Next() {
 		var p model.Peer
 		if e = rows.Scan(&p.ID, &p.UserID, &p.Name, &p.UserName, &p.IP, &p.PublicKey, &p.Status, &p.LastSeen, &p.Version); e != nil {
-			return nil, e
+			return nil, errPostgresUnavailable
 		}
 		out = append(out, p)
 	}
 	if e = rows.Err(); e != nil {
-		return nil, e
+		return nil, errPostgresUnavailable
 	}
 	keys := make([]string, 0, len(out)*2)
 	for _, p := range out {
@@ -241,7 +269,7 @@ func (s *Server) peerList(ctx context.Context, network, user string) ([]model.Pe
 	}
 	data, e := s.redis.MGet(ctx, keys...).Result()
 	if e != nil {
-		return nil, e
+		return nil, errRedisUnavailable
 	}
 	for i := range out {
 		var a model.RelayAuth

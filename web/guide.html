@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LinkLAN · Запуск и подключение</title><link rel="stylesheet" href="/style.css"><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23152720'/%3E%3Ctext x='8' y='24' fill='%23d6f780' font-size='24'%3EL%3C/text%3E%3C/svg%3E"></head>
 <body><header class="header wrap"><a class="brand" href="/"><span class="mark">L↗</span>LinkLAN</a><a href="/#download">Скачать ↗</a></header>
-<main class="guide wrap"><span class="eyebrow">ДОКУМЕНТАЦИЯ / 0.8.2</span><h1>Ваш сервер.<br>Ваша сеть.</h1>
+<main class="guide wrap"><span class="eyebrow">ДОКУМЕНТАЦИЯ / 0.8.3</span><h1>Ваш сервер.<br>Ваша сеть.</h1>
 <p>Для сервера нужны Docker Engine, Compose v2 с Linux-контейнерами и Python 3. Участникам понадобится Windows 10 или 11 x64. В клиент уже включён .NET.</p>
 <h2>1. Подготовьте сервер</h2>
 <p>Распакуйте исходники. В каталоге проекта выполните <code>python3 scripts/init-env.py</code>. В файле <code>.env</code> укажите доступные снаружи адреса и порты вашего сервера.</p>
@@ -16,7 +16,7 @@ docker compose up -d --build</code></pre>
 <p>Если HTTPS на порту 443 уже обслуживает Caddy, подключите контейнер web к его Docker-сети с именем <code>linklan-web</code> и направьте ваш домен на <code>linklan-web:80</code>. В клиенте достаточно домена.</p>
 <table><tr><th>Порт</th><th>Назначение</th></tr><tr><td>8191 / TCP</td><td>Сайт, скачивание, API и WebSocket, включая резервный канал</td></tr><tr><td>3478 / UDP</td><td>STUN</td></tr><tr><td>51820 / UDP</td><td>Зашифрованный relay</td></tr></table>
 <p>Если 3478/UDP занят другим сервисом, задайте в .env <code>STUN_HOST_PORT=13478</code> и <code>STUN_PUBLIC_ADDRESS=ваш-домен:13478</code>. Внутренний порт остаётся 3478. Для внешнего Caddy используйте ваш compose.caddy.yml, для TLS внутри LinkLAN — compose.tls.yml. Выбранные внешние UDP-порты должны быть доступны клиентам.</p>
-<p>Если от ретранслятора нет первого подтверждения по UDP за 8 секунд или с последнего подтверждения прошло 25 секунд, клиент пробует WebSocket по TCP через HTTPS. Шлюз должен поддерживать WebSocket для <code>/api/</code>. Между API и ретранслятором используется UDP внутри сети Docker. Дополнительный внешний порт открывать не нужно.</p>
+<p>При регистрации на ретрансляторе клиент повторяет запрос через 5 секунд, если первый остался без ответа. Если нет первого подтверждения по UDP за 8 секунд или с последнего подтверждения прошло 25 секунд, клиент пробует WebSocket по TCP через HTTPS. Шлюз должен поддерживать WebSocket для <code>/api/</code>. Между API и ретранслятором используется UDP внутри сети Docker. Дополнительный внешний порт открывать не нужно.</p>
 <h2>2. Подключите компьютеры</h2>
 <ol>
 <li>Распакуйте весь ZIP в одну папку, запустите <code>LinkLAN.exe</code> и подтвердите запрос Windows.</li>
@@ -44,22 +44,26 @@ docker compose up -d --build</code></pre>
 <h3>HTTP-прокси</h3>
 <p>В «Система → Настройки → Дополнительно → Прокси-сервер…» введите адрес без схемы и порт. Нужен доверенный HTTP-прокси с поддержкой CONNECT. Логин и пароль необязательны. Windows защищает их на диске через DPAPI, но прокси видит эти данные. Через него идут HTTPS и WebSocket, включая резервный канал. Прямой UDP идёт отдельно. Изменение настроек переподключает активный VPN.</p>
 <h2 id="upgrade">3. Обновление</h2>
-<p>Если сервер уже работает на версии 0.8.0, достаточно обновить <a href="#windows-client">клиент Windows до 0.8.2</a>.</p>
-<p>Для игровых сетей, новых действий владельца и резервного соединения нужны API и ретранслятор 0.8.0. На совместимом старом сервере остаются доступны пароль и приглашения.</p>
-<h3>Сервер</h3>
+<p>При периодических переподключениях обновите сервер и <a href="#windows-client">клиенты Windows</a> до 0.8.3. С версии 0.8.0 схема PostgreSQL не менялась. На время перезапуска API и ретранслятора возможен короткий перерыв связи.</p>
+<p>Раньше медленный ответ сервера мог задержать проверку прямого соединения и продление сеанса. Теперь клиент выполняет эти задачи независимо и повторяет запросы при временных ошибках. Сервер отличает недоступность PostgreSQL или Redis при проверке доступа от отзыва прав. Клиент быстрее переходит на доступный ретранслятор при односторонней связи. При плановой смене ключей каждые 6 часов он сохраняет адаптер Wintun, если новый сеанс открыт с прежними параметрами сети.</p>
+<h3>Обновление сервера скриптом</h3>
+<p>Для работающего HTTPS-сервера в <code>/root/LinkLAN</code> с адресом <code>https://linklan.lknet.ru:8191</code> выполните команду от root. Для другого адреса или каталога сначала задайте переменные окружения <code>LINKLAN_HOST</code> (имя без схемы), <code>LINKLAN_PORT</code> и <code>LINKLAN_PROJECT_DIR</code>.</p>
+<pre><code>curl -fsSL --retry 3 https://raw.githubusercontent.com/andluk87/linklan/main/scripts/upgrade-server.sh -o /root/linklan-upgrade.sh &amp;&amp; bash /root/linklan-upgrade.sh</code></pre>
+<p>Скрипт из ветки <code>main</code> устанавливает указанный в нём выпуск. Он сохраняет резервную копию проекта и базы, обновляет API и ретранслятор, затем проверяет их работу. Храните копию в закрытом месте, в ней есть секреты. Сайт и загрузки Windows обновляются отдельно. После успешной проверки <a href="#windows-client">переходите к обновлению компьютеров</a>.</p>
+<h3>Обновление сервера вручную</h3>
 <ol>
 <li>Сохраните копии PostgreSQL и папки проекта. Сверьте контрольную сумму архива обновления. Распакуйте его в отдельную папку, затем перенесите изменения в рабочий каталог. Сохраните локальные файлы Compose, <code>.env</code>, <code>.secrets</code>, сертификаты, настройки шлюза и прежнее имя проекта.</li>
-<li>Если оставляете старый <code>compose.yml</code>, добавьте <code>RELAY_INTERNAL_ADDRESS: relay:51820</code> в существующий блок <code>services.api.environment</code>. Без этой переменной API пробует внешний адрес ретранслятора, который может быть недоступен из контейнера.</li>
+<li>Если в старом <code>compose.yml</code> ещё нет внутреннего адреса ретранслятора, добавьте <code>RELAY_INTERNAL_ADDRESS: relay:51820</code> в существующий блок <code>services.api.environment</code>. Без этой переменной API пробует внешний адрес ретранслятора, который может быть недоступен из контейнера.</li>
 <li>Пересоберите API и ретранслятор. Ниже пример для уже работающей установки с сайтом. Во всех командах используйте свой набор файлов Compose для TLS, Caddy и админ-панели.</li>
 </ol>
 <pre><code>docker compose -f compose.yml config --quiet
 docker compose -f compose.yml up -d --no-deps --build api relay
 docker compose -f compose.yml restart web</code></pre>
-<p>В режиме API без сайта добавьте <code>-f compose.api.yml</code> после <code>-f compose.yml</code> и замените <code>restart web</code> на <code>restart api-gateway</code>. При запуске API автоматически обновит схему PostgreSQL. Прежние сети останутся вне игрового каталога. Убедитесь, что <code>/api/health</code> возвращает версию 0.8.0 и статус <code>ok</code>.</p>
+<p>В режиме API без сайта добавьте <code>-f compose.api.yml</code> после <code>-f compose.yml</code> и замените <code>restart web</code> на <code>restart api-gateway</code>. При переходе с 0.8.0 новых миграций нет. Проверьте, что <code>/api/health</code> возвращает версию 0.8.3 и статус <code>ok</code>.</p>
 <p>Если размещаете загрузки на своём сайте, положите сам архив обновления в <code>web/downloads/</code> и обновите контрольные суммы.</p>
-<p><a class="button primary" href="/downloads/LinkLAN-update-v0.8.2.zip" download>Скачать архив обновления ↓</a></p>
+<p><a class="button primary" href="/downloads/LinkLAN-update-v0.8.3.zip" download>Скачать архив обновления ↓</a></p>
 <h3 id="windows-client">Клиент Windows</h3>
-<p>Выберите «Система → Выход». Распакуйте <a href="/downloads/LinkLAN-Windows-x64-v0.8.2.zip" download>полный ZIP клиента</a> в отдельную папку и запустите <code>LinkLAN.exe</code> под прежним пользователем Windows. Сохраните <code>%APPDATA%\LinkLAN\profile.dpapi</code>.</p>
+<p>Выберите «Система → Выход». Распакуйте <a href="/downloads/LinkLAN-Windows-x64-v0.8.3.zip" download>полный ZIP клиента</a> в отдельную папку и запустите <code>LinkLAN.exe</code> под прежним пользователем Windows. Сохраните <code>%APPDATA%\LinkLAN\profile.dpapi</code>.</p>
 <p>Команда «Справка → Проверить обновления» запрашивает версию на GitHub. В разделе «Система → Настройки → Дополнительно» можно включить проверку при запуске и затем раз в сутки. Устанавливайте обновления вручную. Клавиша F1 открывает документацию.</p>
 <h2>4. Соберите клиент в Docker</h2>
 <pre><code>docker build -f Dockerfile.client --target artifacts \
@@ -70,7 +74,16 @@ docker compose -f compose.yml restart web</code></pre>
 <pre><code>python3 scripts/init-admin-token.py
 docker compose -f compose.yml -f compose.admin.yml up -d --build</code></pre>
 <p>Откройте <code>/api/admin</code> на своём сервере по HTTPS или локально через <code>http://localhost:8191/api/admin</code>. Введите токен из <code>.secrets/admin-token</code>. Храните его в секрете. Повторный запуск скрипта сохраняет существующий токен. Пароль аккаунта для входа в панель не подходит.</p>
-<h2>Статус версии 0.8.2</h2>
+<h2 id="diagnostics">6. Диагностика переподключений</h2>
+<ol>
+<li>Отметьте время сбоя и проверьте, затронул ли он другие компьютеры в сети. Сохраните оба отчёта до перезапуска клиента и API.</li>
+<li>В клиенте выберите «Справка → Сохранить диагностику…». Сохраните обезличенный TXT с событиями и счётчиками состояния. Файл остаётся на компьютере. Автоматической отправки нет.</li>
+<li>В панели администратора откройте «Журнал сервера» и нажмите «Скачать журнал». Для входа в панель администратор стандартной установки может посмотреть токен на сервере командой <code>sudo cat /root/LinkLAN/.secrets/admin-token</code>. Храните токен в секрете.</li>
+<li>Сопоставьте события TXT и JSON по времени UTC. Каждый экземпляр API хранит в памяти до 300 последних событий. После перезапуска его журнал очищается. Если доступны метрики ретранслятора, они относятся сразу ко всем его клиентам.</li>
+</ol>
+<p>Перед <code>vpn_reconnect_scheduled</code> ищите причину сбоя. Например, <code>vpn_heartbeat_delayed</code> указывает на задержку продления сеанса. При <code>vpn_membership_stale</code> клиент приостанавливает передачу, поскольку сервер не подтвердил список участников за 30 секунд. Проверьте, были ли в это время ошибки 503 в журнале API. Событие <code>vpn_membership_restored</code> отмечает восстановление списка.</p>
+<p>Если нужна помощь, передайте отчёты администратору. Исключите из сообщения токен панели, файл <code>.env</code>, каталог <code>.secrets</code> и профиль <code>profile.dpapi</code>.</p>
+<h2>Статус версии 0.8.3</h2>
 <p>Это тестовая версия. Для оценки производительности нужны испытания на реальных устройствах Windows и за разными NAT.</p>
-<p><a class="button primary" href="/downloads/LinkLAN-source-v0.8.2.zip" download>Скачать исходный проект ↓</a></p>
+<p><a class="button primary" href="/downloads/LinkLAN-source-v0.8.3.zip" download>Скачать исходный проект ↓</a></p>
 </main><footer class="footer wrap"><a href="/">← Вернуться на лендинг</a><a href="/downloads/SHA256SUMS.txt">Контрольные суммы</a></footer></body></html>

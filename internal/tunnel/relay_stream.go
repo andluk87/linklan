@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"context"
+	"log/slog"
 	"math/rand/v2"
 	"net/http"
 	"strings"
@@ -12,8 +13,11 @@ import (
 )
 
 const (
-	firstRelayAck = 8 * time.Second
-	relayAckTTL   = 25 * time.Second
+	// One retry before switching transports, respecting the relay's 5s
+	// per-binding renewal interval even when only the first ACK was lost.
+	firstHelloRetry = 5 * time.Second
+	firstRelayAck   = 8 * time.Second
+	relayAckTTL     = 25 * time.Second
 )
 
 // Each connection has its own queues. A slow stream can drop a datagram, but
@@ -67,6 +71,18 @@ func (e *Engine) udpDeadline() time.Time {
 // Keep trying UDP while a connection is being established. Once a stream
 // takes over, only that transport may register this device with the relay.
 func (e *Engine) relayFallback() {
+	if time.Since(e.started) < firstRelayAck {
+		select {
+		case <-e.ctx.Done():
+			return
+		case <-time.After(time.Until(e.started.Add(firstHelloRetry))):
+			e.mu.Lock()
+			if e.ctx.Err() == nil && e.stream == nil && e.lastUDPRelay.IsZero() {
+				e.conn.WriteToUDP(e.relayHello(), e.relay)
+			}
+			e.mu.Unlock()
+		}
+	}
 	backoff := 2 * time.Second
 	for e.ctx.Err() == nil {
 		e.mu.Lock()
@@ -84,6 +100,7 @@ func (e *Engine) relayFallback() {
 				continue // A newer UDP acknowledgement can extend the deadline.
 			}
 		}
+		slog.Info("vpn_relay_fallback")
 		ws, unsupported := e.dialRelay()
 		if unsupported {
 			return // Older API. Continue with the ordinary UDP maintenance loop.
@@ -137,11 +154,13 @@ func (e *Engine) useRelayStream(ws *websocket.Conn) bool {
 
 	ctx, cancel := context.WithCancel(e.ctx)
 	stop := context.AfterFunc(e.ctx, func() { ws.Close() })
+	retry := time.NewTimer(firstHelloRetry)
+	defer retry.Stop()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		defer ws.Close() // interrupt the reader on a write failure
-		s.write(ctx, ws, e.relayHello())
+		s.write(ctx, ws, e.relayHello(), retry.C)
 	}()
 	ws.SetReadLimit(protocol.MaxFrame)
 	deadline := time.Now().Add(firstRelayAck)
@@ -151,8 +170,12 @@ func (e *Engine) useRelayStream(ws *websocket.Conn) bool {
 		if err != nil || kind != websocket.BinaryMessage {
 			break
 		}
+		first := s.confirmed.IsZero()
 		e.handleFrame(b, nil)
 		if !s.confirmed.IsZero() {
+			if first {
+				retry.Stop()
+			}
 			deadline = s.confirmed.Add(relayAckTTL)
 		}
 	}
@@ -163,10 +186,13 @@ func (e *Engine) useRelayStream(ws *websocket.Conn) bool {
 	e.mu.Lock()
 	e.stream, e.relayReady = nil, false
 	e.mu.Unlock()
+	if e.ctx.Err() == nil {
+		slog.Warn("vpn_relay_stream_closed")
+	}
 	return !s.confirmed.IsZero()
 }
 
-func (s *relayStream) write(ctx context.Context, ws *websocket.Conn, hello []byte) {
+func (s *relayStream) write(ctx context.Context, ws *websocket.Conn, hello []byte, retry <-chan time.Time) {
 	tick := time.NewTicker(10 * time.Second)
 	defer tick.Stop()
 	b := hello
@@ -178,6 +204,9 @@ func (s *relayStream) write(ctx context.Context, ws *websocket.Conn, hello []byt
 		select {
 		case <-ctx.Done():
 			return
+		case <-retry:
+			tick.Reset(10 * time.Second)
+			b = hello
 		case <-tick.C:
 			b = hello
 		case b = <-s.control:

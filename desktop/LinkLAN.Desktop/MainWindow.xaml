@@ -71,6 +71,7 @@
         <MenuItem Header="{Binding L[Справка]}">
           <MenuItem x:Name="DocsMenu" Header="{Binding L[Справка]}" InputGestureText="F1"/>
           <MenuItem x:Name="LogMenu" Header="{Binding L[Просмотреть журнал]}"/>
+          <MenuItem x:Name="DiagnosticsMenu" Header="{Binding L[Сохранить диагностику…]}"/>
           <Separator/>
           <MenuItem x:Name="SupportMenu" Header="{Binding L[Поддержка]}"/>
           <MenuItem x:Name="UpdatesMenu" Header="{Binding L[Проверить обновления]}"/>

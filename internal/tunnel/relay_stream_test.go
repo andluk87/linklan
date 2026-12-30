@@ -85,23 +85,8 @@ func readTestUDP(t *testing.T, c *net.UDPConn) []byte {
 	return b[:n]
 }
 
-func TestRelayStreamHandshakeDataAndShutdown(t *testing.T) {
-	streams := make(chan *websocket.Conn, 2)
-	e := streamFixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/devices/"+(protocol.ID{1}).String()+"/relay" ||
-			r.Header.Get("Authorization") != "Bearer test-token" || r.Header.Get("X-LinkLAN-Generation") != "test-generation" {
-			t.Error("missing relay identity or session")
-			http.Error(w, "forbidden", 403)
-			return
-		}
-		var up websocket.Upgrader
-		ws, err := up.Upgrade(w, r, nil)
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		streams <- ws
-	}))
+func streamPeer(t *testing.T, e *Engine) (model.Peer, *protocol.Channel) {
+	t.Helper()
 	local, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -122,6 +107,27 @@ func TestRelayStreamHandshakeDataAndShutdown(t *testing.T) {
 	p := model.Peer{ID: id.String(), Online: true, Status: "approved", IP: "10.32.0.3"}
 	e.peers = map[protocol.ID]*peer{id: {info: p, ip: netip.MustParseAddr(p.IP), channel: tx}}
 	e.session.Peers = []model.Peer{p}
+	return p, rx
+}
+
+func TestRelayStreamHandshakeDataAndShutdown(t *testing.T) {
+	streams := make(chan *websocket.Conn, 2)
+	e := streamFixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/devices/"+(protocol.ID{1}).String()+"/relay" ||
+			r.Header.Get("Authorization") != "Bearer test-token" || r.Header.Get("X-LinkLAN-Generation") != "test-generation" {
+			t.Error("missing relay identity or session")
+			http.Error(w, "forbidden", 403)
+			return
+		}
+		var up websocket.Upgrader
+		ws, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		streams <- ws
+	}))
+	p, rx := streamPeer(t, e)
 	e.wg.Go(e.relayFallback)
 	open := func() *websocket.Conn {
 		t.Helper()
@@ -191,8 +197,8 @@ func TestRelayStreamHandshakeDataAndShutdown(t *testing.T) {
 	}
 	direct, _ := rx.Seal(protocol.Data, testAnnouncement(p.IP, "10.32.0.2", 27015))
 	e.handleFrame(direct, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1})
-	if e.Status()[0].Route != "P2P" {
-		t.Fatal("direct traffic lost priority")
+	if e.Status()[0].Route != "Relay TCP" {
+		t.Fatal("incoming data replaced a confirmed stream without checking the return path")
 	}
 	// A broken stream first retries UDP, then reconnects if UDP is silent.
 	ws.WriteMessage(websocket.TextMessage, []byte("not a datagram"))
@@ -250,5 +256,140 @@ func TestRelayStreamBackpressure(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("a full queue blocked the engine")
+	}
+}
+
+func TestDirectRouteNeedsFirstMatchingProbeAck(t *testing.T) {
+	e := streamFixture(t, http.NotFoundHandler())
+	info, rx := streamPeer(t, e)
+	id, _ := protocol.ParseID(info.ID)
+	p := e.peers[id]
+	e.relayReady = true
+	remote, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer remote.Close()
+	addr := remote.LocalAddr().(*net.UDPAddr)
+	receive := func(kind byte, payload []byte, from *net.UDPAddr) {
+		t.Helper()
+		b, err := rx.Seal(kind, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.handleFrame(b, from)
+	}
+	incoming := testAnnouncement(info.IP, e.lan.local.String(), 27015)
+	receive(protocol.Data, incoming, addr)
+	if e.Status()[0].Route != "Relay" {
+		t.Fatal("one-way traffic promoted unconfirmed endpoint")
+	}
+	e.probePeer(p)
+	h, nonce, err := rx.Open(readTestUDP(t, remote))
+	if err != nil || h.Kind != protocol.Probe {
+		t.Fatal("candidate endpoint did not receive a probe")
+	}
+	_ = readTestUDP(t, e.conn) // parallel relay probe
+	receive(protocol.ProbeAck, []byte("wrong nonce"), addr)
+	receive(protocol.ProbeAck, nonce, e.relay)
+	if p.directReady() {
+		t.Fatal("an unrelated or relayed ack established P2P")
+	}
+	receive(protocol.ProbeAck, nonce, addr)
+	later := &net.UDPAddr{IP: addr.IP, Port: 1}
+	receive(protocol.ProbeAck, nonce, later)
+	if e.Status()[0].Route != "P2P" || p.direct != addr {
+		t.Fatal("slow acknowledgement displaced first direct response")
+	}
+	outgoing := testAnnouncement(e.lan.local.String(), info.IP, 27015)
+	e.forwardIPv4(outgoing)
+	if h, b, err := rx.Open(readTestUDP(t, remote)); err != nil || h.Kind != protocol.Data || !bytes.Equal(b, outgoing) {
+		t.Fatal("confirmed P2P path not used")
+	}
+	p.lastDirect = time.Now().Add(-7 * time.Second)
+	receive(protocol.Data, incoming, addr)
+	if e.Status()[0].Route != "Relay" {
+		t.Fatal("one-way traffic kept an expired route alive")
+	}
+	e.forwardIPv4(outgoing)
+	_, _, frame, ok := protocol.UnwrapRelay(readTestUDP(t, e.conn), e.key)
+	if _, b, err := rx.Open(frame); !ok || err != nil || !bytes.Equal(b, outgoing) {
+		t.Fatal("expired direct path did not fall back to UDP relay")
+	}
+
+	// A synchronous UDP error should immediately preserve the current packet
+	// on an established relay stream, without waiting for the six-second TTL.
+	e.stream = &relayStream{data: make(chan []byte, 1)}
+	p.lastDirect = time.Now()
+	e.conn.Close()
+	e.forwardIPv4(outgoing)
+	if e.Status()[0].Route != "Relay TCP" || len(e.stream.data) != 1 {
+		t.Fatal("failed direct write did not switch to stream")
+	}
+	_, _, frame, ok = protocol.UnwrapRelay(<-e.stream.data, e.key)
+	if _, b, err := rx.Open(frame); !ok || err != nil || !bytes.Equal(b, outgoing) {
+		t.Fatal("failed direct write lost the packet")
+	}
+}
+
+func TestUDPRegistrationRetryAndWake(t *testing.T) {
+	e := streamFixture(t, http.NotFoundHandler())
+	e.started = time.Now().Add(-firstHelloRetry)
+	e.wg.Go(e.relayFallback)
+	if !bytes.Equal(readTestUDP(t, e.conn), e.relayHello()) {
+		t.Fatal("missing retry during UDP grace period")
+	}
+	ack := streamAck(e)
+	e.handleFrame(ack, e.relay)
+	select {
+	case <-e.wake:
+	default:
+		t.Fatal("new relay did not trigger a membership refresh")
+	}
+	e.mu.Lock()
+	e.lastUDPRelay = time.Now().Add(-time.Second)
+	e.mu.Unlock()
+	e.handleFrame(ack, e.relay)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if time.Since(e.lastUDPRelay) >= time.Second || len(e.wake) != 0 {
+		t.Fatal("routine renewal must refresh the deadline without another membership request")
+	}
+}
+
+func TestStreamRegistrationRetriesBeforeDeadline(t *testing.T) {
+	t.Parallel()
+	connected := make(chan *websocket.Conn, 1)
+	e := streamFixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var up websocket.Upgrader
+		ws, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		connected <- ws
+	}))
+	e.wg.Go(e.relayFallback)
+	select {
+	case ws := <-connected:
+		defer ws.Close()
+		readStreamFrame(t, ws, "LLH1")
+		// Drop the first exchange. The same socket should retry once before
+		// fallback closes it, rather than waiting for the normal 10s ticker.
+		ws.SetReadDeadline(time.Now().Add(firstRelayAck))
+		kind, b, err := ws.ReadMessage()
+		if err != nil || kind != websocket.BinaryMessage || !bytes.Equal(b, e.relayHello()) {
+			t.Fatalf("no handshake retry on existing connection: %v", err)
+		}
+		if err := ws.WriteMessage(websocket.BinaryMessage, streamAck(e)); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-e.wake:
+		case <-time.After(2 * time.Second):
+			t.Fatal("retry failed to confirm the relay")
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("stream not opened")
 	}
 }

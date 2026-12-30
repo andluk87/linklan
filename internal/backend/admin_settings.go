@@ -34,10 +34,12 @@ func (s *Server) admission(next http.Handler) http.Handler {
 		if path == "/auth/register" || path == "/auth/device" || (r.Method == "POST" && (path == "/networks" || path == "/game-networks" || strings.HasSuffix(path, "/join") || strings.HasSuffix(path, "/session"))) {
 			b, e := s.readSettings(r.Context())
 			if e != nil {
+				s.diagnostics.add(r.Pattern, 503, "postgres_unavailable")
 				output(w, 503, map[string]string{"error": "Настройки недоступны"})
 				return
 			}
 			if b.Maintenance || (path == "/auth/register" && !b.RegistrationOpen) {
+				s.diagnostics.add(r.Pattern, 503, "service_unavailable")
 				output(w, 503, map[string]string{"error": "Регистрация или новые подключения временно отключены администратором"})
 				return
 			}

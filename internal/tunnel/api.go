@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/semaphore"
 	"linklan/internal/model"
 )
 
@@ -96,7 +97,7 @@ type API struct {
 	Base, profileKey string
 	store            *Store
 	http             *http.Client
-	mu               sync.Mutex
+	authLock         *semaphore.Weighted
 	access           string
 	expires          time.Time
 	User             model.User
@@ -167,7 +168,7 @@ func NewAPI(store *Store, server, email string) (*API, error) {
 		return nil, fmt.Errorf("Адрес сервера должен содержать только домен и порт")
 	}
 	u.Path = "/api"
-	a := &API{Base: u.String(), profileKey: u.String() + "|" + strings.ToLower(strings.TrimSpace(email)), store: store, http: &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{Proxy: store.Proxy, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13}}}}
+	a := &API{Base: u.String(), authLock: semaphore.NewWeighted(1), profileKey: u.String() + "|" + strings.ToLower(strings.TrimSpace(email)), store: store, http: &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{Proxy: store.Proxy, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13}}}}
 	return a, nil
 }
 
@@ -192,8 +193,10 @@ func NewDeviceAPI(store *Store, server string) (*API, error) {
 	return a, nil
 }
 func (a *API) ConnectDevice(ctx context.Context, name string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	if err := a.authLock.Acquire(ctx, 1); err != nil {
+		return err
+	}
+	defer a.authLock.Release(1)
 	return a.deviceAccess(ctx, name)
 }
 func (a *API) deviceAccess(ctx context.Context, name string) error {
@@ -344,27 +347,36 @@ func (a *API) renew(ctx context.Context) error {
 	a.User = t.User
 	return a.putProfile(func(p *Profile) { p.Refresh = t.Refresh })
 }
+
+// A slow membership/UI request must not hold up the VPN heartbeat or a
+// fallback connection. Only token refresh is serialized. Concurrent 401s
+// for the same expired access token share the result of the first renewal.
 func (a *API) Call(ctx context.Context, method, path string, body, out any) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.access == "" || time.Now().After(a.expires) {
-		if e := a.renew(ctx); e != nil {
-			return e
-		}
+	token, err := a.Token(ctx)
+	if err != nil {
+		return err
 	}
-	e := a.raw(ctx, method, path, a.access, body, out)
-	if ae, ok := e.(APIError); ok && ae.Status == 401 {
-		if e = a.renew(ctx); e != nil {
-			return e
+	err = a.raw(ctx, method, path, token, body, out)
+	if ae, ok := err.(APIError); ok && ae.Status == http.StatusUnauthorized {
+		next, err := a.token(ctx, token)
+		if err != nil {
+			return err
 		}
-		return a.raw(ctx, method, path, a.access, body, out)
+		return a.raw(ctx, method, path, next, body, out)
 	}
-	return e
+	return err
 }
+
 func (a *API) Token(ctx context.Context) (string, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.access == "" || time.Now().After(a.expires) {
+	return a.token(ctx, "")
+}
+
+func (a *API) token(ctx context.Context, rejected string) (string, error) {
+	if err := a.authLock.Acquire(ctx, 1); err != nil {
+		return "", err
+	}
+	defer a.authLock.Release(1)
+	if a.access == "" || a.access == rejected || time.Now().After(a.expires) {
 		if e := a.renew(ctx); e != nil {
 			return "", e
 		}
@@ -372,8 +384,10 @@ func (a *API) Token(ctx context.Context) (string, error) {
 	return a.access, nil
 }
 func (a *API) Authenticate(ctx context.Context, email, password, name string, register bool) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	if err := a.authLock.Acquire(ctx, 1); err != nil {
+		return err
+	}
+	defer a.authLock.Release(1)
 	path := "/auth/login"
 	body := map[string]string{"email": email, "password": password}
 	if register {
@@ -425,9 +439,9 @@ func (a *API) RegisterDevice(ctx context.Context, name string) (model.Device, er
 }
 func (a *API) Logout(ctx context.Context) error {
 	e := a.Call(ctx, "POST", "/auth/logout", map[string]string{}, nil)
-	a.mu.Lock()
+	a.authLock.Acquire(context.Background(), 1)
+	defer a.authLock.Release(1)
 	a.access = ""
-	a.mu.Unlock()
 	a.putProfile(func(p *Profile) { p.Refresh = "" })
 	return e
 }

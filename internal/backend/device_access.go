@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/redis/go-redis/v9"
 	"linklan/internal/auth"
 	"linklan/internal/model"
 )
@@ -32,7 +33,7 @@ func (s *Server) deviceAccessChallenge(w http.ResponseWriter, r *http.Request) e
 	}
 	challenge := auth.Random(32)
 	if e = s.redis.Set(r.Context(), "device-access:"+auth.HashToken(challenge), b.PublicKey, 30*time.Second).Err(); e != nil {
-		return e
+		return errRedisUnavailable
 	}
 	output(w, 200, map[string]string{"challenge": challenge})
 	return nil
@@ -49,8 +50,15 @@ func (s *Server) verifyDeviceAccess(ctx context.Context, b deviceAccessRequest) 
 	if !ed25519.Verify(pub, []byte(model.DeviceProof(b.Challenge, b.PublicKey, b.Name, b.Version)), sig) {
 		return forbidden()
 	}
-	key, e := s.redis.GetDel(ctx, "device-access:"+auth.HashToken(b.Challenge)).Result()
-	if e != nil || key != b.PublicKey {
+	return s.consumeChallenge(ctx, "device-access:"+auth.HashToken(b.Challenge), b.PublicKey)
+}
+
+func (s *Server) consumeChallenge(ctx context.Context, key, expected string) error {
+	value, err := s.redis.GetDel(ctx, key).Result()
+	if err != nil && !errors.Is(err, redis.Nil) {
+		return errRedisUnavailable
+	}
+	if err != nil || value != expected {
 		return forbidden()
 	}
 	return nil
@@ -67,13 +75,13 @@ func (s *Server) deviceAccess(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	tx, e := s.db.Begin(ctx)
 	if e != nil {
-		return e
+		return errPostgresUnavailable
 	}
 	defer tx.Rollback(ctx)
 	// The same key always returns the same principal, even after a lost response
 	// or two first-run requests racing. Existing account-owned devices keep ownership.
 	if _, e = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, b.PublicKey); e != nil {
-		return e
+		return errPostgresUnavailable
 	}
 	var u model.User
 	var d model.Device
@@ -83,23 +91,23 @@ func (s *Server) deviceAccess(w http.ResponseWriter, r *http.Request) error {
 		u = model.User{ID: auth.UUID(), Name: b.Name}
 		u.Email = "device-" + u.ID + "@linklan.invalid"
 		if _, e = tx.Exec(ctx, `INSERT INTO users(id,email,name,password_hash,device_only) VALUES($1,$2,$3,'!device-key',true)`, u.ID, u.Email, u.Name); e != nil {
-			return e
+			return errPostgresUnavailable
 		}
 		d.ID = auth.UUID()
 		if _, e = tx.Exec(ctx, `INSERT INTO devices(id,user_id,name,public_key,version) VALUES($1,$2,$3,$4,$5)`, d.ID, u.ID, b.Name, b.PublicKey, b.Version); e != nil {
-			return e
+			return errPostgresUnavailable
 		}
 	} else if e != nil {
-		return e
+		return errPostgresUnavailable
 	} else if u.Blocked || d.Blocked {
 		return apiError{403, "Устройство заблокировано администратором"}
 	} else {
 		if _, e = tx.Exec(ctx, `UPDATE devices SET name=$2,version=$3 WHERE id=$1`, d.ID, b.Name, b.Version); e != nil {
-			return e
+			return errPostgresUnavailable
 		}
 		tag, err := tx.Exec(ctx, `UPDATE users SET name=$2 WHERE id=$1 AND device_only`, u.ID, b.Name)
 		if err != nil {
-			return err
+			return errPostgresUnavailable
 		}
 		if tag.RowsAffected() > 0 {
 			u.Name = b.Name
@@ -107,7 +115,7 @@ func (s *Server) deviceAccess(w http.ResponseWriter, r *http.Request) error {
 	}
 	d.Name, d.UserID, d.PublicKey = b.Name, u.ID, b.PublicKey
 	if e = tx.Commit(ctx); e != nil {
-		return e
+		return errPostgresUnavailable
 	}
 	s.audit(ctx, u.ID, "device_access", d.ID)
 	return s.issueDevice(w, r, u, &d)

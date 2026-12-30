@@ -67,17 +67,17 @@ func (s *Server) issueDevice(w http.ResponseWriter, r *http.Request, u model.Use
 	family, refresh := auth.UUID(), auth.Random(32)
 	tx, e := s.db.Begin(r.Context())
 	if e != nil {
-		return e
+		return errPostgresUnavailable
 	}
 	defer tx.Rollback(r.Context())
 	if _, e = tx.Exec(r.Context(), `INSERT INTO session_families(id,user_id,expires_at) VALUES($1,$2,now()+interval '30 days')`, family, u.ID); e != nil {
-		return e
+		return errPostgresUnavailable
 	}
 	if _, e = tx.Exec(r.Context(), `INSERT INTO refresh_tokens(hash,family_id,expires_at) VALUES($1,$2,now()+interval '30 days')`, auth.HashToken(refresh), family); e != nil {
-		return e
+		return errPostgresUnavailable
 	}
 	if e = tx.Commit(r.Context()); e != nil {
-		return e
+		return errPostgresUnavailable
 	}
 	tokens := model.Tokens{Access: auth.Access([]byte(s.cfg.Secret), u.ID, family, time.Now()), Refresh: refresh, User: u}
 	if device != nil {
@@ -108,6 +108,9 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 		hash = s.dummyHash
 	}
 	good := auth.VerifyPassword(hash, b.Password)
+	if e != nil && !errors.Is(e, pgx.ErrNoRows) {
+		return errPostgresUnavailable
+	}
 	if e != nil || u.Blocked || !good {
 		s.audit(r.Context(), "", "auth_login_failed", "")
 		return apiError{401, "Неверный email или пароль"}
@@ -128,7 +131,7 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	tx, e := s.db.Begin(ctx)
 	if e != nil {
-		return e
+		return errPostgresUnavailable
 	}
 	defer tx.Rollback(ctx)
 	var family string
@@ -139,14 +142,14 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request) error {
 		return apiError{401, "Сессия завершена"}
 	}
 	if e != nil {
-		return e
+		return errPostgresUnavailable
 	}
 	if used {
 		if _, e = tx.Exec(ctx, `UPDATE session_families SET revoked=true WHERE id=$1`, family); e != nil {
-			return e
+			return errPostgresUnavailable
 		}
 		if e = tx.Commit(ctx); e != nil {
-			return e
+			return errPostgresUnavailable
 		}
 		s.revokeFamily(r, family, u.ID)
 		s.audit(ctx, u.ID, "refresh_replay", family)
@@ -157,13 +160,13 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request) error {
 	}
 	refresh := auth.Random(32)
 	if _, e = tx.Exec(ctx, `UPDATE refresh_tokens SET used=true WHERE hash=$1`, auth.HashToken(b.Refresh)); e != nil {
-		return e
+		return errPostgresUnavailable
 	}
 	if _, e = tx.Exec(ctx, `INSERT INTO refresh_tokens(hash,family_id,expires_at) SELECT $1,id,expires_at FROM session_families WHERE id=$2`, auth.HashToken(refresh), family); e != nil {
-		return e
+		return errPostgresUnavailable
 	}
 	if e = tx.Commit(ctx); e != nil {
-		return e
+		return errPostgresUnavailable
 	}
 	output(w, 200, model.Tokens{Access: auth.Access([]byte(s.cfg.Secret), u.ID, family, time.Now()), Refresh: refresh, User: u})
 	return nil

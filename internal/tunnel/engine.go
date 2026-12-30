@@ -7,12 +7,15 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"linklan/internal/model"
@@ -38,11 +41,17 @@ type peer struct {
 	discovery  packetLimit
 	channel    *protocol.Channel
 	direct     *net.UDPAddr
+	candidate  *net.UDPAddr
 	lastDirect time.Time
 	probe      []byte
 	sent       time.Time
 	latency    int64
 }
+
+func (p *peer) directReady() bool {
+	return p.direct != nil && time.Since(p.lastDirect) < 6*time.Second
+}
+
 type Engine struct {
 	api             *API
 	session         model.TunnelSession
@@ -70,7 +79,8 @@ type Engine struct {
 	lastSync        time.Time
 	errorText       string
 	OnStatus        func(string)
-	closed          bool
+	rotationDue     bool
+	syncPaused      bool
 	closeOnce       sync.Once
 	readFailure     sync.Once
 	stunTransaction []byte
@@ -79,7 +89,7 @@ type Engine struct {
 
 func Start(parent context.Context, api *API, network string, factory AdapterFactory, status func(string)) (*Engine, error) {
 	ctx, cancel := context.WithCancel(parent)
-	e := &Engine{api: api, ctx: ctx, cancel: cancel, peers: map[protocol.ID]*peer{}, channels: map[string]*peer{}, wake: make(chan struct{}, 1), lastSync: time.Now(), OnStatus: status}
+	e := &Engine{api: api, ctx: ctx, cancel: cancel, peers: map[protocol.ID]*peer{}, channels: map[string]*peer{}, wake: make(chan struct{}, 1), OnStatus: status}
 	cleanup := func(err error) (*Engine, error) { e.Close(); return nil, err }
 	var err error
 	e.private, err = ecdh.X25519().GenerateKey(rand.Reader)
@@ -108,7 +118,7 @@ func Start(parent context.Context, api *API, network string, factory AdapterFact
 		host = u
 	}
 	localEndpoint := ""
-	probeConn, err := net.Dial("udp4", net.JoinHostPort(host, "3478"))
+	probeConn, err := (&net.Dialer{}).DialContext(ctx, "udp4", net.JoinHostPort(host, "3478"))
 	if err == nil {
 		local := probeConn.LocalAddr().(*net.UDPAddr).IP
 		probeConn.Close()
@@ -154,13 +164,16 @@ func Start(parent context.Context, api *API, network string, factory AdapterFact
 	e.nonce = make([]byte, 16)
 	rand.Read(e.nonce)
 	e.started = time.Now()
+	e.lastSync = e.started
+	slog.Info("vpn_connected")
 	e.say("VPN подключён · " + e.session.Network.IP)
-	e.wg.Add(5)
-	go func() { defer e.wg.Done(); e.receive() }()
-	go func() { defer e.wg.Done(); e.readAdapter() }()
-	go func() { defer e.wg.Done(); e.maintain() }()
-	go func() { defer e.wg.Done(); e.realtime() }()
-	go func() { defer e.wg.Done(); e.relayFallback() }()
+	e.wg.Go(e.receive)
+	e.wg.Go(e.readAdapter)
+	e.wg.Go(e.keepAlive)
+	e.wg.Go(e.maintain)
+	e.wg.Go(e.heartbeat)
+	e.wg.Go(e.realtime)
+	e.wg.Go(e.relayFallback)
 	return e, nil
 }
 func (e *Engine) say(s string) {
@@ -223,6 +236,7 @@ func (e *Engine) update(peers []model.Peer) error {
 		e.channels[cacheKey] = current
 	}
 	e.peers = next
+	e.lastSync = time.Now()
 	e.session.Peers = peers
 	if len(errors) > 0 {
 		e.errorText = strings.Join(errors, "; ")
@@ -241,7 +255,7 @@ func (e *Engine) Status() []PeerStatus {
 		}
 		id, _ := protocol.ParseID(info.ID)
 		if p := e.peers[id]; p != nil {
-			if time.Since(p.lastDirect) < 6*time.Second {
+			if p.directReady() {
 				route = "P2P"
 				lat = p.latency
 			} else if e.relayReady {
@@ -272,11 +286,14 @@ func (e *Engine) route(p *peer, kind byte, payload []byte) {
 		e.errorText = "Требуется новый сеанс VPN"
 		return
 	}
-	if p.direct != nil && time.Since(p.lastDirect) < 6*time.Second {
-		e.conn.WriteToUDP(frame, p.direct)
-	} else {
-		e.sendRelay(p, frame)
+	if p.directReady() {
+		if _, err := e.conn.WriteToUDP(frame, p.direct); err == nil {
+			return
+		}
+		// Keep the address for the next probe, but stop routing data to it.
+		p.lastDirect = time.Time{}
 	}
+	e.sendRelay(p, frame)
 }
 func validEndpoint(s string) (*net.UDPAddr, bool) {
 	a, err := net.ResolveUDPAddr("udp4", s)
@@ -299,6 +316,10 @@ func (e *Engine) probePeer(p *peer) {
 	if p.direct != nil {
 		targets[p.direct.String()] = p.direct
 	}
+	if p.candidate != nil {
+		targets[p.candidate.String()] = p.candidate
+		p.candidate = nil
+	}
 	for _, a := range targets {
 		frame, err := p.channel.Seal(protocol.Probe, payload)
 		if err == nil {
@@ -318,14 +339,20 @@ func (e *Engine) failRead(source string, err error) {
 	e.readFailure.Do(func() {
 		if e.ctx.Err() == nil {
 			e.cancel()
+			code, _ := errors.AsType[syscall.Errno](err)
+			slog.Warn("vpn_read_failed", "source", source, "code", int(code))
 			e.say(fmt.Sprintf("VPN: ошибка чтения %s: %v", source, err))
 		}
 	})
 }
 func (e *Engine) readAdapter() {
 	buf := make([]byte, protocol.MTU)
+	read := e.adapter.Read
+	if a, ok := e.adapter.(sessionAdapter); ok {
+		read = func(b []byte) (int, error) { return a.ReadContext(e.ctx, b) }
+	}
 	for e.ctx.Err() == nil {
-		n, err := e.adapter.Read(buf)
+		n, err := read(buf)
 		if err != nil {
 			e.failRead("адаптера", err)
 			return
@@ -384,15 +411,17 @@ func (e *Engine) handleFrame(b []byte, remote *net.UDPAddr) {
 			if !protocol.CheckMAC(e.key, b[:36], b[36:]) {
 				return
 			}
-			e.relayReady = true
 			if e.stream == nil {
 				e.lastUDPRelay = time.Now()
 			} else {
 				e.stream.confirmed = time.Now()
 			}
-			select {
-			case e.wake <- struct{}{}:
-			default:
+			if !e.relayReady {
+				e.relayReady = true
+				select {
+				case e.wake <- struct{}{}:
+				default:
+				}
 			}
 		}
 		return
@@ -416,6 +445,7 @@ func (e *Engine) handleFrame(b []byte, remote *net.UDPAddr) {
 			if isRelay {
 				e.sendRelay(p, frame)
 			} else {
+				p.candidate = remote
 				e.conn.WriteToUDP(frame, remote)
 			}
 		}
@@ -425,69 +455,25 @@ func (e *Engine) handleFrame(b []byte, remote *net.UDPAddr) {
 				p.direct = remote
 				p.lastDirect = time.Now()
 				p.latency = time.Since(p.sent).Milliseconds()
-			} else if time.Since(p.lastDirect) >= 6*time.Second {
+				// Multiple endpoints may answer the same probe. Keep the first
+				// direct answer instead of switching on each slower one.
+				p.sent = time.Time{}
+			} else if !p.directReady() {
 				p.latency = time.Since(p.sent).Milliseconds()
 			}
 		}
 	case protocol.Data:
 		if e.lan.accepts(p, payload) {
 			if !isRelay {
-				p.direct = remote
-				p.lastDirect = time.Now()
+				// Receiving data proves only one direction. Check the return
+				// path during the next probe round before using it for data.
+				p.candidate = remote
 			}
 			e.adapter.Write(payload)
 		}
 	}
 }
 
-func (e *Engine) maintain() {
-	probeTick := time.NewTicker(2 * time.Second)
-	helloTick := time.NewTicker(10 * time.Second)
-	syncTick := time.NewTicker(5 * time.Second)
-	heartbeatTick := time.NewTicker(45 * time.Second)
-	defer probeTick.Stop()
-	defer helloTick.Stop()
-	defer syncTick.Stop()
-	defer heartbeatTick.Stop()
-	e.hello()
-	e.syncPeers()
-	for {
-		select {
-		case <-e.ctx.Done():
-			return
-		case <-helloTick.C:
-			e.hello()
-		case <-probeTick.C:
-			e.mu.Lock()
-			for _, p := range e.peers {
-				e.probePeer(p)
-			}
-			e.mu.Unlock()
-		case <-syncTick.C:
-			e.syncPeers()
-		case <-e.wake:
-			e.syncPeers()
-		case <-heartbeatTick.C:
-			err := e.api.Call(e.ctx, "POST", "/devices/"+e.self.String()+"/heartbeat", map[string]string{"generation": e.session.Generation}, nil)
-			if err != nil {
-				e.say("VPN: " + err.Error())
-				if ae, ok := err.(APIError); ok && (ae.Status == 401 || ae.Status == 403 || ae.Status == 409) {
-					e.cancel()
-					e.conn.Close()
-					e.adapter.Close()
-					return
-				}
-			}
-		}
-		if time.Since(e.started) > 6*time.Hour {
-			e.say("Переподключитесь для обновления ключей сеанса")
-			e.cancel()
-			e.conn.Close()
-			e.adapter.Close()
-			return
-		}
-	}
-}
 func (e *Engine) hello() {
 	e.udpHello()
 	request, err := stun.Request()
@@ -496,48 +482,6 @@ func (e *Engine) hello() {
 		e.stunTransaction = append([]byte{}, request[8:20]...)
 		e.mu.Unlock()
 		e.conn.WriteToUDP(request, e.stun)
-	}
-}
-func (e *Engine) syncPeers() {
-	var peers []model.Peer
-	err := e.api.Call(e.ctx, "GET", "/networks/"+e.network.String()+"/members", nil, &peers)
-	if err == nil {
-		found := false
-		for _, p := range peers {
-			if p.ID == e.self.String() && p.Status == "approved" && p.IP == e.session.Network.IP {
-				found = true
-			}
-		}
-		if !found {
-			e.say("Доступ устройства к сети отозван")
-			e.cancel()
-			e.conn.Close()
-			return
-		}
-		if err = e.update(peers); err != nil {
-			e.cancel()
-			return
-		}
-		e.mu.Lock()
-		e.lastSync = time.Now()
-		e.mu.Unlock()
-		return
-	}
-	if ae, ok := err.(APIError); ok && (ae.Status == 401 || ae.Status == 403) {
-		e.cancel()
-		e.conn.Close()
-		return
-	}
-	e.mu.Lock()
-	stale := time.Since(e.lastSync) > 30*time.Second
-	if stale {
-		e.peers = map[protocol.ID]*peer{}
-		e.relayReady = false
-		e.errorText = "Нет связи с управлением; трафик приостановлен"
-	}
-	e.mu.Unlock()
-	if stale {
-		e.say("Нет связи с сервером. Ожидание восстановления…")
 	}
 }
 func (e *Engine) realtime() {
@@ -590,23 +534,6 @@ func (e *Engine) realtime() {
 			backoff *= 2
 		}
 	}
-}
-func (e *Engine) Close() {
-	e.closeOnce.Do(func() {
-		e.cancel()
-		if e.conn != nil {
-			e.conn.Close()
-		}
-		if e.adapter != nil {
-			e.adapter.Close()
-		}
-		e.wg.Wait()
-		if e.session.Generation != "" {
-			ctx, c := context.WithTimeout(context.Background(), 4*time.Second)
-			defer c()
-			e.api.Call(ctx, "DELETE", "/devices/"+e.self.String()+"/session", map[string]string{"generation": e.session.Generation}, nil)
-		}
-	})
 }
 func (e *Engine) Done() <-chan struct{} { return e.ctx.Done() }
 func ProbeTimestamp(p []byte) uint64 {

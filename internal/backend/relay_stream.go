@@ -3,12 +3,14 @@ package backend
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"os"
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/redis/go-redis/v9"
 	"linklan/internal/auth"
 	"linklan/internal/model"
 	"linklan/internal/protocol"
@@ -16,11 +18,20 @@ import (
 
 // A stream is bound to the same user, login, device and VPN generation as
 // the authenticated UDP session. Never accept a destination from the client.
-func (s *Server) streamCurrent(ctx context.Context, id string, p principal, generation string) bool {
+func (s *Server) checkStream(ctx context.Context, id string, p principal, generation string) error {
+	if generation == "" {
+		return forbidden()
+	}
 	raw, err := s.redis.Get(ctx, "auth:"+id).Bytes()
+	if err != nil && !errors.Is(err, redis.Nil) {
+		return errRedisUnavailable
+	}
 	var current model.RelayAuth
-	return err == nil && generation != "" && json.Unmarshal(raw, &current) == nil &&
-		current.UserID == p.User.ID && current.AuthSession == p.Session && current.Generation == generation
+	if err != nil || json.Unmarshal(raw, &current) != nil || current.UserID != p.User.ID ||
+		current.AuthSession != p.Session || current.Generation != generation {
+		return forbidden()
+	}
+	return nil
 }
 
 func (s *Server) streamRelay(w http.ResponseWriter, r *http.Request) error {
@@ -29,13 +40,17 @@ func (s *Server) streamRelay(w http.ResponseWriter, r *http.Request) error {
 		return bad("Ожидается канал LinkLAN")
 	}
 	ctx, p, generation := r.Context(), who(r), r.Header.Get("X-LinkLAN-Generation")
-	if !s.streamCurrent(ctx, id.String(), p, generation) {
-		return forbidden()
+	if err := s.checkStream(ctx, id.String(), p, generation); err != nil {
+		return err
 	}
 
 	// Limit to one socket per session even when API replicas share the load.
 	lease, owner := "relay-stream:"+id.String()+":"+generation, auth.Random(18)
-	if ok, err := s.redis.SetNX(ctx, lease, owner, 30*time.Second).Result(); err != nil || !ok {
+	ok, err := s.redis.SetNX(ctx, lease, owner, 30*time.Second).Result()
+	if err != nil {
+		return errRedisUnavailable
+	}
+	if !ok {
 		return conflict("Канал уже открыт или недоступен")
 	}
 	defer func() {
@@ -58,6 +73,8 @@ func (s *Server) streamRelay(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	}
 	defer ws.Close()
+	s.diagnostics.add(r.Pattern, 101, "ws_opened")
+	defer s.diagnostics.add(r.Pattern, 101, "ws_closed")
 	done := make(chan struct{}, 2)
 	go func() { streamToRelay(ws, udp, id); done <- struct{}{} }()
 	go func() { relayToStream(udp, ws); done <- struct{}{} }()
@@ -71,13 +88,19 @@ func (s *Server) streamRelay(w http.ResponseWriter, r *http.Request) error {
 			return nil
 		case <-tick.C:
 			renewCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-			if !s.streamCurrent(renewCtx, id.String(), p, generation) {
+			if err := s.checkStream(renewCtx, id.String(), p, generation); err != nil {
+				s.diagnostics.add(r.Pattern, 101, failureEvent(403, err))
 				cancel()
 				return nil
 			}
 			renewed, err := s.redis.Eval(renewCtx, `if redis.call("GET", KEYS[1]) == ARGV[1] then return redis.call("EXPIRE", KEYS[1], 30) end; return 0`, []string{lease}, owner).Int()
 			cancel()
-			if err != nil || renewed != 1 {
+			if err != nil {
+				s.diagnostics.add(r.Pattern, 101, "redis_unavailable")
+				return nil
+			}
+			if renewed != 1 {
+				s.diagnostics.add(r.Pattern, 101, "vpn_changed")
 				return nil
 			}
 		}

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -19,7 +20,8 @@ public sealed class MainShell
     public CancellationTokenSource Lifetime { get; } = new(); public bool Exiting { get; private set; }
     public bool Preview { get; }
     public TreeView Tree => Find<TreeView>("NetworkTree");
-    readonly string[] args; readonly DispatcherTimer poll = new() { Interval = TimeSpan.FromSeconds(2) }, save = new() { Interval = TimeSpan.FromMilliseconds(500) }; NativeTray? tray; bool polling, ready, saving; bool lastConnected; string notifiedError = ""; DateTime lastNotice = DateTime.MinValue; Window? settings;
+    readonly string[] args; readonly DispatcherTimer poll = new() { Interval = TimeSpan.FromSeconds(2) }, save = new() { Interval = TimeSpan.FromMilliseconds(500) }; NativeTray? tray; bool polling, ready, saving; DateTime lastNotice = DateTime.MinValue; Window? settings;
+    ConnectionNotices notices = new(false);
     public T Find<T>(string name) where T : FrameworkElement => (T)Window.FindName(name);
     public MainShell(EngineClient engine, string[] args, bool preview)
     {
@@ -33,10 +35,14 @@ public sealed class MainShell
         Menu("AboutMenu", () => Dialogs.AboutWindow(this).ShowDialog());
         Menu("LogMenu", () =>
         {
-            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "LinkLAN", "client.log");
-            if (File.Exists(path)) Open(path);
-            else Dialog.Message(this, VM.L["Просмотреть журнал"], VM.L["Журнал пока пуст."]);
+            if (!Preview)
+            {
+                string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "LinkLAN", "client.log");
+                if (File.Exists(path)) { Open(path); return; }
+            }
+            Dialog.Message(this, VM.L["Просмотреть журнал"], VM.L["Журнал пока пуст."]);
         });
+        Menu("DiagnosticsMenu", async () => await SaveDiagnostics());
         Find<TextBlock>("ComputerNameText").MouseLeftButtonDown += (_, e) => { if (e.ClickCount == 2) { BeginRename(); e.Handled = true; } };
         Find<TextBox>("NameEditor").LostKeyboardFocus += async (_, _) => { if (VM.Renaming && !renamingBusy) await CommitRename(); };
         Tree.SelectedItemChanged += (_, e) => VM.SelectedNode = e.NewValue as NodeVM;
@@ -64,6 +70,45 @@ public sealed class MainShell
         poll.Tick += async (_, _) => await Refresh(); save.Tick += async (_, _) => { save.Stop(); await SaveWindow(); }; SystemEvents.UserPreferenceChanged += ThemeChanged;
     }
     internal const string ProjectUrl = "https://github.com/andluk87/linklan";
+
+    internal static SaveFileDialog DiagnosticsDialog(Locale l, DateTime now) => new()
+    {
+        Title = l["Сохранить обезличенную диагностику"],
+        FileName = FormattableString.Invariant($"LinkLAN-client-{now:yyyyMMdd-HHmmss}.txt"),
+        Filter = l["Текстовые файлы (*.txt)"] + "|*.txt",
+        DefaultExt = ".txt", AddExtension = true, OverwritePrompt = true
+    };
+
+    internal async Task WriteDiagnostics(string path)
+    {
+        if (!string.Equals(Path.GetExtension(path), ".txt", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException();
+        // Only the engine's filtered report is suitable for sharing.
+        var report = (await Engine.Call("diagnostics")).GetString();
+        if (string.IsNullOrWhiteSpace(report)) throw new InvalidDataException();
+        await File.WriteAllTextAsync(path, report, new UTF8Encoding(false), Lifetime.Token);
+    }
+
+    async Task SaveDiagnostics()
+    {
+        var item = Find<MenuItem>("DiagnosticsMenu");
+        item.IsEnabled = false;
+        var l = VM.L;
+        try
+        {
+            var dialog = DiagnosticsDialog(l, DateTime.UtcNow);
+            if (dialog.ShowDialog(Window) != true) return;
+            await WriteDiagnostics(dialog.FileName);
+            if (!Exiting) Dialog.Message(this, l["Сохранить обезличенную диагностику"],
+                l["Обезличенный отчёт сохранён. LinkLAN никуда его не отправлял."]);
+        }
+        catch (Exception)
+        {
+            if (!Exiting) Dialog.Message(this, l["Сохранить обезличенную диагностику"],
+                l["Не удалось сохранить диагностику. Выберите доступную папку и имя файла с расширением .txt."]);
+        }
+        finally { item.IsEnabled = true; }
+    }
     DateTime nextUpdateCheck = DateTime.MinValue;
     string notifiedVersion = "";
     bool checking;
@@ -141,7 +186,7 @@ public sealed class MainShell
     public void CancelRename() { if (renamingBusy) return; VM.Renaming = false; VM.RenameDraft = VM.ComputerName; }
     public async Task CommitRename() { if (!VM.Renaming || renamingBusy) return; string value = VM.RenameDraft.Trim(); if (value == VM.ComputerName) { CancelRename(); return; } var field = Find<TextBox>("NameEditor"); if (value.Length == 0 || System.Text.Encoding.UTF8.GetByteCount(value) > 64) { field.ToolTip = VM.L["Имя компьютера: 1–64 байта"]; field.Focus(); return; } renamingBusy = true; field.IsReadOnly = true; try { await Engine.Call("rename", new { deviceName = value }); VM.Apply(await Engine.State()); VM.Renaming = false; } catch (Exception error) { field.ToolTip = error.Message; field.Focus(); } finally { renamingBusy = false; field.IsReadOnly = false; } }
     void Menu(string name, Action action) => Find<MenuItem>(name).Click += (_, _) => action();
-    public async Task Initialize() { await Refresh(true); var p = VM.Settings; Appearance.Apply(p.Theme, true); VM.RefreshAppearance(); Window.Width = LayoutPolicy.RestoreWidth(p); Window.Height = LayoutPolicy.RestoreHeight(p); if (p.WindowDip && p.Window.Positioned) { var area = SystemParameters.VirtualScreenWidth; double x = p.Window.X, y = p.Window.Y; if (x + Window.Width > SystemParameters.VirtualScreenLeft && x < SystemParameters.VirtualScreenLeft + area && y + 32 > SystemParameters.VirtualScreenTop && y < SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight) { Window.Left = x; Window.Top = y; Window.WindowStartupLocation = WindowStartupLocation.Manual; } else Window.WindowStartupLocation = WindowStartupLocation.CenterScreen; } else Window.WindowStartupLocation = WindowStartupLocation.CenterScreen; ready = true; lastConnected = VM.Connected; }
+    public async Task Initialize() { await Refresh(true); var p = VM.Settings; Appearance.Apply(p.Theme, true); VM.RefreshAppearance(); Window.Width = LayoutPolicy.RestoreWidth(p); Window.Height = LayoutPolicy.RestoreHeight(p); if (p.WindowDip && p.Window.Positioned) { var area = SystemParameters.VirtualScreenWidth; double x = p.Window.X, y = p.Window.Y; if (x + Window.Width > SystemParameters.VirtualScreenLeft && x < SystemParameters.VirtualScreenLeft + area && y + 32 > SystemParameters.VirtualScreenTop && y < SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight) { Window.Left = x; Window.Top = y; Window.WindowStartupLocation = WindowStartupLocation.Manual; } else Window.WindowStartupLocation = WindowStartupLocation.CenterScreen; } else Window.WindowStartupLocation = WindowStartupLocation.CenterScreen; ready = true; notices = new(VM.Connected); }
     public void Start() { Window.Show(); if (!Preview) { tray = new NativeTray(Window, Restore, () => TrayMenu(), async () => await Quit()); if (tray.Available && !args.Contains("--show") && VM.Settings.Server != "" && (args.Contains("--start-in-tray") || VM.Settings.StartInTray)) Window.Hide(); } poll.Start(); if (!Preview && VM.Settings.Server == "") OpenSettings(4); }
     public void Restore() { Window.Show(); Window.ShowInTaskbar = true; Window.WindowState = WindowState.Normal; Window.Activate(); }
     public void Hide() { if (Preview || tray?.Available != true) { Window.WindowState = WindowState.Minimized; return; } Window.Hide(); Window.ShowInTaskbar = false; }
@@ -159,17 +204,9 @@ public sealed class MainShell
             if (Appearance.Apply(state.Settings.Theme)) VM.RefreshAppearance();
             if (ready && !Preview)
             {
-                if (state.Connected != lastConnected)
-                {
-                    Notify(state.Connected ? VM.L["В сети"] : VM.L["Не в сети"], VM.ComputerName + " · " + VM.OwnIp);
-                    lastConnected = state.Connected;
-                }
-                if (state.Error != "" && state.Error != notifiedError)
-                {
-                    Notify(VM.L["Ошибка подключения"], VM.L[state.Error]);
-                    notifiedError = state.Error;
-                }
-                if (state.Error == "") notifiedError = "";
+                if (notices.Observe(state, Environment.TickCount64) is { } title)
+                    Notify(VM.L[title], title == "Ошибка подключения" ? VM.L[state.Error] : VM.ComputerName + " · " + VM.OwnIp,
+                        transition: true);
                 if (MembershipChange(previous, state) is { } notice)
                     Notify(VM.L[notice.Title], notice.Message);
                 if (state.Settings.CheckUpdates && DateTime.UtcNow >= nextUpdateCheck) _ = CheckUpdates(false);
@@ -205,7 +242,39 @@ public sealed class MainShell
         return null;
     }
 
-    void Notify(string title, string message) { if ((DateTime.UtcNow - lastNotice).TotalSeconds < 30) return; lastNotice = DateTime.UtcNow; tray?.Notify(title, message, VM.Settings); }
+    internal sealed class ConnectionNotices(bool online)
+    {
+        long? offlineSince;
+        string reportedError = "";
+
+        public string? Observe(PublicState state, long now)
+        {
+            // Ignore brief automatic retries. Manual disconnects and revoked
+            // access still take effect immediately.
+            if (online && !state.Connected && state.Wanted)
+            {
+                offlineSince ??= now;
+                if (now - offlineSince.Value < 5000) return null;
+            }
+            offlineSince = null;
+            bool changed = state.Connected != online;
+            online = state.Connected;
+            string error = online || state.Wanted ? "" : state.Error;
+            bool newError = error != "" && error != reportedError;
+            reportedError = error;
+            if (newError) return "Ошибка подключения";
+            if (!changed) return null;
+            return online ? "В сети" : "Не в сети";
+        }
+    }
+
+    void Notify(string title, string message, bool transition = false)
+    {
+        // A recovery must reach the tray even just after an offline notice.
+        if (!transition && (DateTime.UtcNow - lastNotice).TotalSeconds < 30) return;
+        lastNotice = DateTime.UtcNow;
+        tray?.Notify(title, message, VM.Settings);
+    }
     void ThemeChanged(object sender, UserPreferenceChangedEventArgs e) { if (Exiting) return; Window.Dispatcher.BeginInvoke(() => { if (Appearance.Apply(VM.Settings.Theme)) VM.RefreshAppearance(); }); }
     public async Task<JsonElement?> Run(string method, object? parameters = null) { try { var result = await Engine.Call(method, parameters); await Refresh(); return result; } catch (Exception e) { Dialog.Message(this, VM.L["Ошибка"], VM.L[e.Message]); return null; } }
     public async Task Patch(object patch) { await Engine.Call("settings", patch); await Refresh(); }

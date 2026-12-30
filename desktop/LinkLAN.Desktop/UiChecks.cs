@@ -29,6 +29,45 @@ public static class UiChecks
         Assert(check.Check && check.Preview && check.Arguments[0] == "--ui-preview-large" && !check.Arguments.Contains("--ui-preview-large=false"), "UI check lost large preview");
     }
 
+    static void CheckConnectionNotices()
+    {
+        var notices = new MainShell.ConnectionNotices(true);
+        var online = new PublicState { Connected = true, Wanted = true, Error = "background" };
+        var retry = new PublicState { Wanted = true, Reconnecting = true, Error = "retry" };
+        Assert(notices.Observe(online, 0) == null, "background error announced as a disconnect");
+        Assert(notices.Observe(retry, 1000) == null && notices.Observe(online, 3000) == null,
+            "brief recovery produced a pair of notifications");
+        Assert(notices.Observe(retry, 4000) == null && notices.Observe(retry, 8999) == null &&
+            notices.Observe(retry, 9000) == "Не в сети" && notices.Observe(retry, 9100) == null &&
+            notices.Observe(online, 10000) == "В сети", "stable loss or recovery was not announced once");
+        var revoked = new PublicState { Error = "revoked" };
+        Assert(notices.Observe(revoked, 11000) == "Ошибка подключения" && notices.Observe(revoked, 12000) == null,
+            "final refusal not reported once");
+    }
+
+    static async Task CheckDiagnostics(MainShell shell, string path)
+    {
+        Assert(shell.Preview && shell.Find<MenuItem>("DiagnosticsMenu").IsEnabled &&
+            shell.Find<MenuItem>("LogMenu").IsEnabled, "diagnostic commands unavailable in offline preview");
+        var l = new Locale();
+        foreach (var language in new[] { "ru", "en" })
+        {
+            l.Apply(language);
+            var dialog = MainShell.DiagnosticsDialog(l, new DateTime(2026, 1, 2, 3, 4, 5));
+            Assert(dialog.FileName == "LinkLAN-client-20260102-030405.txt" && dialog.OverwritePrompt &&
+                dialog.Filter.EndsWith("|*.txt") && dialog.Title.Contains(language == "en" ? "anonymized" : "обезличенную"),
+                "diagnostic name, filter or localization changed");
+        }
+        string file = Path.Combine(path, $"renamed-{Guid.NewGuid():N}.TXT");
+        try
+        {
+            await shell.WriteDiagnostics(file);
+            var expected = System.Text.Encoding.UTF8.GetBytes($"LinkLAN {shell.VM.State.Version}\nOffline preview\n");
+            Assert((await File.ReadAllBytesAsync(file)).SequenceEqual(expected), "preview diagnostics included live data");
+        }
+        finally { File.Delete(file); }
+    }
+
     static void CheckNetworkActions(MainShell shell)
     {
         var vm = shell.VM;
@@ -120,6 +159,8 @@ public static class UiChecks
             CheckBridgeArguments();
             shell.Window.Show(); await Layout(); Assert(shell.VM.Networks.Count == 50, "large fixture missing"); var first = shell.VM.Networks[0].Children[0]; Assert(shell.VM.Networks[0].Children[1].Name == shell.VM.Networks[0].Children[2].Name, "duplicate-name fixture missing");
             CheckNetworkActions(shell);
+            CheckConnectionNotices();
+            await CheckDiagnostics(shell, path);
             MouseChecks.Run(shell);
             ViewerBookChecks.Run();
             Assert(Near(shell.Window.ActualWidth, 324) && Near(shell.Window.ActualHeight, 434), "unexpected initial window size");

@@ -38,6 +38,7 @@ type Server struct {
 	passwords          chan struct{}
 	dummyHash          string
 	requests, failures atomic.Uint64
+	diagnostics        diagnosticLog
 }
 type apiError struct {
 	Status  int
@@ -132,14 +133,16 @@ func (s *Server) handle(f endpoint) http.HandlerFunc {
 		if e := f(w, r); e != nil {
 			s.failures.Add(1)
 			var ae apiError
-			if errors.As(e, &ae) {
-				output(w, ae.Status, map[string]string{"error": ae.Message})
-			} else if errors.Is(e, pgx.ErrNoRows) {
-				output(w, 404, map[string]string{"error": "Объект не найден"})
-			} else {
-				slog.Error("request_failed", "route", r.Pattern)
-				output(w, 500, map[string]string{"error": "Внутренняя ошибка сервера"})
+			if !errors.As(e, &ae) {
+				if errors.Is(e, pgx.ErrNoRows) {
+					ae = apiError{404, "Объект не найден"}
+				} else {
+					slog.Error("request_failed", "route", r.Pattern)
+					ae = apiError{500, "Внутренняя ошибка сервера"}
+				}
 			}
+			s.diagnostics.add(r.Pattern, ae.Status, failureEvent(ae.Status, e))
+			output(w, ae.Status, map[string]string{"error": ae.Message})
 		}
 	}
 }
@@ -152,8 +155,11 @@ func (s *Server) authenticated(f endpoint) endpoint {
 		}
 		var u model.User
 		e = s.db.QueryRow(r.Context(), `SELECT u.id::text,u.email,u.name,u.admin,u.blocked FROM users u JOIN session_families f ON f.user_id=u.id WHERE u.id=$1 AND f.id=$2 AND NOT f.revoked AND f.expires_at>now()`, c.Subject, c.Session).Scan(&u.ID, &u.Email, &u.Name, &u.Admin, &u.Blocked)
-		if e != nil || u.Blocked {
+		if errors.Is(e, pgx.ErrNoRows) || u.Blocked {
 			return apiError{401, "Сессия завершена"}
+		}
+		if e != nil {
+			return errPostgresUnavailable
 		}
 		return f(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, principal{u, c.Session})))
 	}
@@ -201,17 +207,24 @@ func (s *Server) ownsDevice(ctx context.Context, user, id string) (model.Device,
 	if errors.Is(e, pgx.ErrNoRows) || d.Blocked {
 		return d, forbidden()
 	}
-	return d, e
+	if e != nil {
+		return d, errPostgresUnavailable
+	}
+	return d, nil
 }
 func (s *Server) member(ctx context.Context, user, network string, owner bool) error {
 	if e := validID(network); e != nil {
 		return e
 	}
-	var allowed bool
+	var row pgx.Row
 	if owner {
-		s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM networks WHERE id=$1 AND owner_id=$2 AND NOT blocked)`, network, user).Scan(&allowed)
+		row = s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM networks WHERE id=$1 AND owner_id=$2 AND NOT blocked)`, network, user)
 	} else {
-		s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM networks n JOIN network_members m ON m.network_id=n.id JOIN devices d ON d.id=m.device_id WHERE n.id=$1 AND NOT n.blocked AND NOT d.blocked AND d.user_id=$2 AND m.status='approved')`, network, user).Scan(&allowed)
+		row = s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM networks n JOIN network_members m ON m.network_id=n.id JOIN devices d ON d.id=m.device_id WHERE n.id=$1 AND NOT n.blocked AND NOT d.blocked AND d.user_id=$2 AND m.status='approved')`, network, user)
+	}
+	var allowed bool
+	if err := row.Scan(&allowed); err != nil {
+		return errPostgresUnavailable
 	}
 	if !allowed {
 		return forbidden()
@@ -226,16 +239,17 @@ func (s *Server) revokeDevice(ctx context.Context, id string) {
 // Each device has one active tunnel, even when it belongs to several networks.
 // Only revoke the session that was checked. A concurrent reconnect may have
 // already installed a new generation (possibly for a different network).
-func (s *Server) revokeSessionIfCurrent(ctx context.Context, id, network string, raw []byte) {
+func (s *Server) revokeSessionIfCurrent(ctx context.Context, id, network string, raw []byte) (bool, error) {
 	removed, err := s.redis.Eval(ctx, `
 		if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
 		redis.call('DEL', KEYS[1], KEYS[2])
 		return 1`, []string{"auth:" + id, "endpoint:" + id}, raw).Int()
 	if err != nil {
-		slog.Error("session_revoke_failed", "error", err)
+		slog.Error("session_revoke_failed")
 	} else if removed == 1 {
 		s.event(ctx, network, "", "peer_offline")
 	}
+	return removed == 1, err
 }
 
 func (s *Server) revokeNetworkSession(ctx context.Context, network, device string) {
@@ -266,7 +280,13 @@ func (s *Server) Router() http.Handler {
 	m.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		ctx, c := context.WithTimeout(r.Context(), 2*time.Second)
 		defer c()
-		if s.db.Ping(ctx) != nil || s.redis.Ping(ctx).Err() != nil {
+		if s.db.Ping(ctx) != nil {
+			s.diagnostics.add(r.Pattern, 503, "postgres_unavailable")
+			output(w, 503, map[string]string{"status": "unavailable"})
+			return
+		}
+		if s.redis.Ping(ctx).Err() != nil {
+			s.diagnostics.add(r.Pattern, 503, "redis_unavailable")
 			output(w, 503, map[string]string{"status": "unavailable"})
 			return
 		}
@@ -303,6 +323,7 @@ func (s *Server) Router() http.Handler {
 	m.HandleFunc("POST /networks/{id}/rename", s.handle(s.authenticated(s.renameNetwork)))
 	m.HandleFunc("POST /networks/{id}/password", s.handle(s.authenticated(s.changeNetworkPassword)))
 	m.HandleFunc("GET /admin/state", s.handle(s.admin(s.adminState)))
+	m.HandleFunc("GET /admin/logs", s.handle(s.admin(s.adminLogs)))
 	m.HandleFunc("POST /admin/block", s.handle(s.admin(s.adminBlock)))
 	m.HandleFunc("POST /admin/manage", s.handle(s.admin(s.adminManage)))
 	m.HandleFunc("GET /admin/members", s.handle(s.admin(s.adminMembers)))
@@ -337,10 +358,12 @@ func (s *Server) limit(next http.Handler) http.Handler {
 		key := fmt.Sprintf("rate:%s:%s:%d", bucket, auth.HashToken(ip), time.Now().Unix()/int64(window))
 		n, e := s.redis.Eval(r.Context(), `local n=redis.call('INCR',KEYS[1]);if n==1 then redis.call('EXPIRE',KEYS[1],ARGV[1]) end;return n`, []string{key}, window).Int64()
 		if e != nil {
+			s.diagnostics.add(r.Pattern, 503, "redis_unavailable")
 			output(w, 503, map[string]string{"error": "Сервис временно недоступен"})
 			return
 		}
 		if n > limit {
+			s.diagnostics.add(r.Pattern, 429, "rate_limited")
 			w.Header().Set("Retry-After", "60")
 			output(w, 429, map[string]string{"error": "Слишком много запросов"})
 			return

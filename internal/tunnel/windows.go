@@ -128,7 +128,13 @@ func EnsureClientFirewall(ctx context.Context) error {
 	return runPowerShell(ctx, clientFirewallScript(filepath.Clean(exe)))
 }
 func (a *wintunAdapter) Read(buf []byte) (int, error) {
+	return a.ReadContext(context.Background(), buf)
+}
+func (a *wintunAdapter) ReadContext(ctx context.Context, buf []byte) (int, error) {
 	for {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
 		a.mu.Lock()
 		if a.closed {
 			a.mu.Unlock()
@@ -150,7 +156,7 @@ func (a *wintunAdapter) Read(buf []byte) (int, error) {
 		event := a.event
 		a.mu.Unlock()
 		if err != windows.ERROR_NO_MORE_ITEMS {
-			return 0, fmt.Errorf("Wintun receive: %v", err)
+			return 0, fmt.Errorf("Wintun receive: %w", err)
 		}
 		windows.WaitForSingleObject(windows.Handle(event), 200)
 	}

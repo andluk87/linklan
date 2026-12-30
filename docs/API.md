@@ -45,12 +45,28 @@ TTL 30 days. Вращение refresh одноразовое; replay отзыв�
 | Метод | Путь относительно /api | Назначение |
 |---|---|---|
 | GET | /admin/state | Состояние сервера и данные текущей страницы |
+| GET | /admin/logs | События текущего экземпляра API и доступные метрики relay |
 | GET | /admin/members?network=UUID | Участники сети |
 | POST | /admin/block | kind, id, blocked |
 | POST | /admin/manage | kind, id, action и параметры операции |
 | POST | /admin/member | network, device, action (approve, block, remove) |
 | POST | /admin/create | kind, data |
 | POST | /admin/settings | registration_open, maintenance |
+
+`GET /admin/logs` доступен с токеном администратора в заголовке
+`Authorization: Bearer …`. Публичный путь через шлюз — `/api/admin/logs`.
+Ответ JSON с `Cache-Control: no-store` содержит `generated_at`, `version`,
+`capacity` и массив `events` от новых записей к старым. В каждой записи
+есть время `time`, код HTTP `status`, операция `action` и тип события `event`.
+Путь в операции использует шаблон маршрута без параметров запроса.
+До выбора маршрута операция может иметь значение `API`. В памяти одного
+процесса хранится до 300 событий. При перезапуске процесса история очищается.
+Если доступны метрики ретранслятора, объект `relay` содержит `online`, `bytes`,
+`packets`, `dropped` и `updated_at`. Все даты отчёта приведены в UTC.
+
+Начиная с 0.8.3 временные сбои PostgreSQL или Redis при проверке
+доступа к VPN возвращают HTTP 503. Продление сеанса можно повторить.
+См. [диагностику переподключений](UPGRADE-0.8.3.md#диагностика).
 
 Health /api/health; /api/metrics закрыт на публичном Nginx и доступен Prometheus
 на private Docker network.

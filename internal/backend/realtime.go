@@ -16,6 +16,8 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	}
 	defer conn.Close()
+	s.diagnostics.add(r.Pattern, 101, "ws_opened")
+	defer s.diagnostics.add(r.Pattern, 101, "ws_closed")
 	conn.SetReadLimit(1024)
 	conn.SetReadDeadline(time.Now().Add(60 * time.Second))
 	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(60 * time.Second)) })
@@ -54,8 +56,12 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) error {
 			return nil
 		case <-tick.C:
 			var valid bool
-			s.db.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM session_families f JOIN users u ON u.id=f.user_id WHERE f.id=$1 AND NOT f.revoked AND f.expires_at>now() AND NOT u.blocked)`, p.Session).Scan(&valid)
+			if err := s.db.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM session_families f JOIN users u ON u.id=f.user_id WHERE f.id=$1 AND NOT f.revoked AND f.expires_at>now() AND NOT u.blocked)`, p.Session).Scan(&valid); err != nil {
+				s.diagnostics.add(r.Pattern, 101, "postgres_unavailable")
+				return nil
+			}
 			if !valid {
+				s.diagnostics.add(r.Pattern, 101, "auth_rejected")
 				return nil
 			}
 			conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
