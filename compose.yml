@@ -16,12 +16,12 @@ services:
     networks: [backend]
   redis:
     image: redis:7.4-alpine
-    command: [redis-server, --appendonly, "yes", --requirepass, "${REDIS_PASSWORD:?Run scripts/init-env.py}"]
+    command: [redis-server, --appendonly, "no", --save, "", --requirepass, "${REDIS_PASSWORD:?Run scripts/init-env.py}"]
     environment:
       REDISCLI_AUTH: ${REDIS_PASSWORD}
-    volumes: [redis-data:/data]
+    tmpfs: [/data]
     healthcheck:
-      test: [CMD, redis-cli, ping]
+      test: [CMD-SHELL, "redis-cli --raw ping | grep -qx PONG"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -109,6 +109,5 @@ networks:
   backend: {}
 volumes:
   postgres-data: {}
-  redis-data: {}
   prometheus-data: {}
   grafana-data: {}

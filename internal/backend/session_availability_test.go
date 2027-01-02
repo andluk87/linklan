@@ -128,6 +128,23 @@ func TestSessionSurvivesStorageErrors(t *testing.T) {
 	cache.Server().SetPreHook(nil)
 	heartbeat(200)
 
+	// An empty Redis after restart loses the tunnel, but the same login
+	// and approved device can start a fresh session on the original network.
+	cache.FlushAll()
+	heartbeat(409)
+	var peers []model.Peer
+	networkRequest(t, h, "GET", members, client.Access, nil, &peers, 200)
+	if len(peers) != 1 || peers[0].ID != id || peers[0].UserID != client.User.ID ||
+		peers[0].Status != "approved" || peers[0].IP != network.IP || peers[0].Online {
+		t.Fatal("expected the original approved device to remain a member and appear offline")
+	}
+	previous := generation
+	generation = connect(200)
+	if generation == "" || generation == previous {
+		t.Fatal("reconnecting after Redis restart did not issue a fresh generation")
+	}
+	heartbeat(200)
+
 	refresh := map[string]string{"refresh_token": client.Refresh}
 	locked("refresh_tokens", func() {
 		networkRequest(t, h, "POST", "/auth/refresh", "", refresh, nil, 503)
@@ -156,7 +173,7 @@ func TestSessionSurvivesStorageErrors(t *testing.T) {
 		}
 	}
 	for event, want := range map[string]int{
-		"vpn_started": 2, "vpn_replaced": 1, "vpn_ended": 1, "vpn_missing": 1,
+		"vpn_started": 3, "vpn_replaced": 1, "vpn_ended": 1, "vpn_missing": 2,
 		"vpn_changed": 1, "redis_unavailable": 3, "postgres_unavailable": 7,
 	} {
 		if counts[event] != want {
